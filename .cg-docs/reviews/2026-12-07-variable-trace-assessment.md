@@ -35,10 +35,14 @@ There is also a problem for previously saved results. When the newer excerpt fie
 
 For the same example, the first screen could read as follows. This is a proposed display.
 
-> **How was `age_group` derived?**  
-> **Line 206, first statement.** Set `age_group` to 1.  
-> **Line 206, second statement.** Set `age_group` to 2 where `age >= 15`.  
-> **Input used in the condition.** `age`.  
+> **How was `age_group` derived?**
+>
+> **Line 206, first statement.** Set `age_group` to 1.
+>
+> **Line 206, second statement.** Set `age_group` to 2 where `age >= 15`.
+>
+> **Input used in the condition.** `age`.
+>
 > **Other code to review.** 23 blocks in this file could not be fully interpreted. Their effect on this variable is undetermined.
 
 Show the exact Stata statement alongside each step, with its file and line. A reader should be able to follow an input back to its own source or see “used here, definition not found in the supplied files.” Put uncertainty beside the step it affects. Keep unattributable warnings accessible under a separate file-wide heading. For an empty result, say “no confirmed statement found” and show any evidence that limits that conclusion.
