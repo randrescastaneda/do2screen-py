@@ -1,5 +1,15 @@
 # Reliability of variable traces in do2screen-py
 
+## Fixes and verification
+
+The 1.0.0 changes passed all 36 checks that exercise these findings across the four public tracing functions. Version 0.1.0 passed one of those checks. For example, line 206 now appears as two distinct instructions, and the second step identifies `age` as the condition input. The report identifies earlier definitions where they are known. [Executable checks](../../tests/test_derivation_evidence.py)
+
+I repeated the comparison against do2screen (Stata) 4.0. The number of exact line-set matches rose from 6 to 10 out of 14. The four differences involve two requests over the same unresolved loop, a comment selected by Stata, and the numbering of a file with continued statements. The comparison checks the precise differences. [Reference cases and reproduction instructions](../../tests/fixtures/stata_reference/README.md)
+
+The full Python 3.12 run with live Stata enabled produced 516 passes and four expected differences. Python 3.10, 3.11 and 3.13 each passed 515 tests with the separate live check switched off. A fresh installation of the built package passed all 36 checks. Version 1.0.0 marks the change in how saved records count mixed lines. [Compatibility note](../../CHANGELOG.md)
+
+## Original assessment of version 0.1.0
+
 do2screen-py is useful for finding and inspecting source code. I would check the original do-file before using its output to document how a variable was derived. The package can omit a condition, attach an input that changed too late, or report the opposite of what a Stata command did. Each can happen with 100% coverage. Coverage measures how many executable lines the package associated with any variable.
 
 The strongest part of the output is the link back to the evidence. It preserves the file name, line numbers, and original text. It can report code it could not interpret, and a fresh directory report tells the reader when the order of files is unknown. I would keep these features.
