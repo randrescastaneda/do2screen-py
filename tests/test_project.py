@@ -286,7 +286,7 @@ def test_unordered_directory_chunk_includes_explicit_warning(tmp_path):
 
     markdown = render_markdown(result)
     assert result.provenance_chunk.ordering == "per_source"
-    assert "Warning: no global execution sequence is known" in markdown
+    assert "Global execution order is unknown" in markdown
 
 
 def test_unordered_directory_retains_within_source_dependency(tmp_path):
@@ -532,4 +532,10 @@ def test_project_records_cover_same_line_delimiter_statements(tmp_path):
         registry=RegistryAdapter(),
     )
     assert_project_records_complete(project)
-    assert [attribution.range.start_line for attribution in project.attributions] == [1]
+    assert not project.attributions
+    assert any(
+        block.reason == "unknown_command" and block.range.start_line == 1
+        for block in project.unresolved
+    )
+    chunk = project_trace(files_spec([root]), "x").provenance_chunk
+    assert [step.statement_text.strip() for step in chunk.statements] == ["gen x = 1;"]

@@ -270,3 +270,76 @@ def test_source_lines_preserve_replacement_characters(tmp_path, capsys):
 def test_trace_files_rejects_empty_input():
     with pytest.raises(ValueError, match="at least one"):
         trace_files([], "x")
+
+
+@pytest.mark.parametrize("mode", ["single", "files", "directory", "manifest"])
+def test_derivation_links_inputs_at_the_time_of_use(tmp_path, mode):
+    from do2screen import trace, trace_directory, trace_manifest
+
+    source = write_do(
+        tmp_path, "source.do",
+        "gen base = initial\n"
+        "gen eligible = age >= 18\n"
+        "gen group = unit\n"
+        "bysort group: egen out = mean(base) if eligible\n"
+        "replace base = later\n",
+    )
+    manifest = tmp_path / "project.json"
+    manifest.write_text('{"version":1,"files":["source.do"]}')
+    functions = {
+        "single": (trace, source), "files": (trace_files, [source]),
+        "directory": (trace_directory, tmp_path), "manifest": (trace_manifest, manifest),
+    }
+    function, argument = functions[mode]
+    result = function(argument, "out")
+    steps = result.provenance_chunk.statements
+    assert [step.range.start_line for step in steps] == [1, 2, 3, 4]
+    assert set(result.ancestors) == {"base", "initial", "eligible", "age", "group", "unit"}
+    assert [(link.variable, link.role, link.definition.start_line) for link in steps[-1].inputs] == [
+        ("base", "formula", 1), ("eligible", "condition", 2), ("group", "group", 3)
+    ]
+    from do2screen import __version__
+    from do2screen.registry import RegistryAdapter
+
+    assert result.settings.package_version == __version__
+    assert result.settings.registry_version == RegistryAdapter().version()
+    assert result.settings.follow_parents and not result.settings.include_labels
+
+
+@pytest.mark.parametrize("mode", ["single", "files"])
+def test_previous_values_are_followed_only_when_used(tmp_path, mode):
+    from do2screen import trace
+
+    source = write_do(
+        tmp_path, "source.do",
+        "gen x = first\nreplace x = second\nreplace x = third if flag\ngen out = x\n",
+    )
+    result = trace(source, "out") if mode == "single" else trace_files([source], "out")
+    assert set(result.ancestors) == {"x", "second", "third", "flag"}
+    steps = result.provenance_chunk.statements
+    assert [step.range.start_line for step in steps] == [2, 3, 4]
+    previous = next(link for link in steps[1].inputs if link.role == "previous_value")
+    assert previous.variable == "x" and previous.definition.start_line == 2
+
+
+def test_restore_options_keep_the_correct_source_value(tmp_path):
+    from do2screen import trace
+
+    source = write_do(tmp_path, "source.do", (
+        "gen x = orig\npreserve\nreplace x = first\nrestore, preserve\n"
+        "gen out = x\nreplace x = second\nrestore, not\ngen after = x\n"
+    ))
+    assert trace(source, "out").ancestors == ["x", "orig"]
+    assert trace(source, "after").ancestors == ["x", "second"]
+
+
+def test_legacy_directory_report_has_no_inferred_execution_order(tmp_path):
+    from do2screen import TraceResult, trace_directory
+    from do2screen.provenance import render_markdown
+
+    write_do(tmp_path, "source.do", "gen out = raw\n")
+    saved = trace_directory(tmp_path, "out").model_dump(exclude={"provenance_chunk", "settings"})
+    report = render_markdown(TraceResult.model_validate(saved))
+    assert "original statement selection and execution order cannot be recovered" in report
+    assert "Global execution order is unknown" in report
+    assert "source execution order" not in report

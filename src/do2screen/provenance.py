@@ -18,8 +18,10 @@ from do2screen.models import (
     ProvenanceOrdering,
     ProvenanceStatement,
     RangeAttribution,
+    StatementInput,
     TraceResult,
     UnresolvedBlock,
+    UnresolvedMention,
     VariableEffect,
     VariableProvenanceChunk,
 )
@@ -34,6 +36,8 @@ class ProvenanceEvent:
     range: LineRange
     attributions: tuple[RangeAttribution, ...]
     occurrence_sequence: int | None = None
+    inputs: tuple[StatementInput, ...] | None = None
+    statement_text: str | None = None
 
 
 def build_provenance_chunk(
@@ -45,6 +49,7 @@ def build_provenance_chunk(
     include_labels: bool,
     unresolved_blocks: Iterable[UnresolvedBlock],
     project_diagnostics: Iterable[ProjectDiagnostic],
+    target_mentions: Iterable[UnresolvedMention] = (),
 ) -> VariableProvenanceChunk:
     """Build one deterministic chunk from already-selected parser events.
 
@@ -84,6 +89,8 @@ def build_provenance_chunk(
                     range=event.range,
                     effects=effects,
                     occurrence_sequence=event.occurrence_sequence,
+                    inputs=list(event.inputs) if event.inputs is not None else None,
+                    statement_text=event.statement_text,
                 )
             )
 
@@ -98,6 +105,7 @@ def build_provenance_chunk(
         ],
         unresolved_blocks=list(unresolved_blocks),
         project_diagnostics=list(project_diagnostics),
+        target_unresolved_mentions=list(target_mentions),
     )
 
 
@@ -124,52 +132,107 @@ def _range_text(line_range: LineRange) -> str:
     return f"{line_range.start_line}-{line_range.end_line}"
 
 
+def _statement_code(statement: ProvenanceStatement) -> str:
+    if statement.statement_text is not None:
+        return statement.statement_text
+    return "\n".join(statement.range.source_lines)
+
+
+def _location(line_range: LineRange) -> str:
+    location = _range_text_with_source(line_range)
+    if line_range.start_column is not None:
+        location += f" (column {line_range.start_column})"
+    return _inline(location)
+
+
+def _inline(text: str) -> str:
+    # Markdown code spans need a longer delimiter than any run inside the text.
+    text = text.replace("\r", "\\r").replace("\n", "\\n")
+    fence = _fence_for([text])
+    return f"{fence} {text} {fence}" if "`" in text else f"`{text}`"
+
+
+def _input_description(evidence: StatementInput) -> str:
+    name = _inline(evidence.variable)
+    role = {"formula": "Formula", "condition": "Condition", "group": "Group",
+            "previous_value": "Previous value"}[evidence.role]
+    if evidence.definition is not None:
+        source = "last confirmed at " + _location(evidence.definition)
+        if evidence.definition_occurrence is not None:
+            source += f" (occurrence {evidence.definition_occurrence})"
+    elif evidence.status == "unordered":
+        source = "definition in another file; file order is unknown"
+    elif evidence.status == "unbound":
+        source = "no active definition at this step"
+    else:
+        source = "definition not found in the supplied files"
+    if evidence.dataset_boundary is not None:
+        source += f" after the dataset changed at {_location(evidence.dataset_boundary)}"
+    warning = ""
+    if evidence.unresolved_mentions:
+        places = ", ".join(_mention_location(item) for item in evidence.unresolved_mentions)
+        warning = f" Unresolved code also names {name} at {places} and may affect its value."
+    return f"- {role} input {name} — {source}.{warning}"
+
+
+def _mention_location(mention: UnresolvedMention) -> str:
+    location = _location(mention.range)
+    if mention.occurrence_sequence is not None:
+        location += f" (occurrence {mention.occurrence_sequence})"
+    return location
+
+
 def render_markdown(result: TraceResult) -> str:
-    """Render a ``TraceResult`` as a deterministic provenance document."""
-    chunk = result.provenance_chunk
-    if chunk is None:
-        # This is only reachable for a caller validating old persisted JSON;
-        # tracing entry points always populate the additive field.
-        chunk = _legacy_chunk(result)
-
-    lines = [
-        f"# Variable provenance: {_escape_text(chunk.variable)}",
-        "",
-        "Resolved lineage slice. Standalone Stata execution is not assessed.",
-        f"Ordering: {_ordering_text(chunk.ordering)}.",
-        "",
-        f"Target variable: `{_escape_text(chunk.variable)}`",
-        f"Resolved ancestor variables: {_names_text(chunk.lineage_variables[1:])}",
-        f"Lineage variables: {_names_text(chunk.lineage_variables)}",
-        "Lineage variables without lifecycle ranges:",
-    ]
+    """Display the selected statements and the evidence for their inputs."""
+    chunk = result.provenance_chunk or _legacy_chunk(result)
+    lines = [f"# Derivation of {_inline(chunk.variable)}", ""]
+    if result.provenance_chunk is None:
+        lines.append(
+            "This older record contains file history. Its original statement selection "
+            "and execution order cannot be recovered."
+        )
+    elif chunk.ordering == "execution":
+        lines.append("Statements are shown in source execution order.")
     if chunk.ordering == "per_source":
-        lines.insert(
-            4,
-            "Warning: no global execution sequence is known for this input.",
+        lines.append("Statements are grouped by file. Global execution order is unknown.")
+    if result.settings is not None and not result.settings.follow_parents:
+        lines.append("Following input definitions was switched off.")
+    if chunk.unresolved_blocks or chunk.project_diagnostics:
+        lines.append(
+            f"File-wide context includes {len(chunk.unresolved_blocks)} unresolved blocks "
+            f"and {len(chunk.project_diagnostics)} project diagnostics. "
+            "Their effect on this variable can be uncertain."
         )
-    if chunk.lineage_variables_without_ranges:
-        lines.extend(
-            f"- `{_escape_text(name)}`"
-            for name in chunk.lineage_variables_without_ranges
+    if chunk.target_unresolved_mentions:
+        places = ", ".join(_mention_location(item) for item in chunk.target_unresolved_mentions)
+        lines.extend(["", f"Unresolved code explicitly names {_inline(chunk.variable)} at {places}."])
+    lines.extend(["", "## Derivation steps", ""])
+    if not chunk.statements:
+        lines.append("No confirmed statement was found for this variable.")
+    for statement in chunk.statements:
+        effects = ", ".join(
+            f"{_inline(effect.variable)} {effect.kind}" for effect in statement.effects
         )
-    else:
-        lines.append("- None")
-
-    lines.extend(["", "## Resolved lineage code", ""])
-    rendered_text = _render_text(chunk.statements)
-    if rendered_text:
-        fence = _fence_for([rendered_text])
-        lines.extend([f"{fence}stata", rendered_text, fence])
-    else:
-        lines.append("No selected lifecycle statements were resolved.")
-
-    lines.extend(["", "## Potential replication context", ""])
+        lines.extend([f"### {effects}", "", f"Source {_location(statement.range)}"])
+        if statement.occurrence_sequence is not None:
+            lines[-1] += f" (occurrence {statement.occurrence_sequence})"
+        code = _statement_code(statement)
+        if code:
+            fence = _fence_for([code])
+            lines.extend(["", f"{fence}stata", code, fence])
+        if statement.inputs:
+            lines.append("")
+            lines.extend(_input_description(evidence) for evidence in statement.inputs)
+        elif statement.inputs is None:
+            lines.extend(["", "This saved step has no input information."])
+        lines.append("")
+    lines.extend(["", "## File-wide context", ""])
     context_records = _context_markdown(chunk)
     if context_records:
         lines.extend(context_records)
     else:
         lines.append("No unresolved blocks or project diagnostics were recorded.")
+    lines.extend(["", "Standalone Stata execution has not been assessed."])
     return "\n".join(lines)
 
 
@@ -187,20 +250,12 @@ def _legacy_chunk(result: TraceResult) -> VariableProvenanceChunk:
     return build_provenance_chunk(
         result.variable,
         lineage,
-        events,
-        ordering="execution",
+        sorted(events, key=lambda event: (event.range.source, event.range.start_line)),
+        ordering="per_source",
         include_labels=True,
         unresolved_blocks=result.unresolved_blocks,
         project_diagnostics=result.project_diagnostics,
     )
-
-
-def _ordering_text(ordering: ProvenanceOrdering) -> str:
-    return "execution order" if ordering == "execution" else "per-source order"
-
-
-def _names_text(names: list[str]) -> str:
-    return ", ".join(f"`{_escape_text(name)}`" for name in names) if names else "none"
 
 
 def _context_markdown(chunk: VariableProvenanceChunk) -> list[str]:

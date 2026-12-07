@@ -21,12 +21,15 @@ from do2screen.models import (
     ProjectDiagnostic,
     RangeAttribution,
     SourceProvenance,
+    StatementInput,
     TraceResult,
+    TraceSettings,
     UnresolvedBlock,
+    UnresolvedMention,
     VariableContext,
     VariableIdentity,
 )
-from do2screen.parser import ParsedEvent, ParsedFile, Parser
+from do2screen.parser import ParsedEvent, ParsedFile, ParsedGraph, Parser
 from do2screen.provenance import ProvenanceEvent, build_provenance_chunk
 from do2screen.registry import RegistryAdapter
 from do2screen.trace import _empty_source
@@ -75,6 +78,7 @@ class ProjectGraph:
     persisted_sources: set[str] = field(default_factory=set)
     include_terminal_keys: set[tuple[str, int, int, int]] = field(default_factory=set)
     readable_roots: int = 0
+    registry_version: str = "unknown"
     _sequence: int = 0
 
     @property
@@ -104,7 +108,6 @@ class DefinitionNode:
     root_order: int
     first_creation_line: int | None = None
     lifecycle_ranges: list[LineRange] = field(default_factory=list)
-    lifecycle_event_ids: list[int] = field(default_factory=list)
     parent_names: list[str] = field(default_factory=list)
     parent_nodes: list[int | None] = field(default_factory=list)
 
@@ -120,14 +123,43 @@ class DefinitionNode:
         self.parent_nodes.append(node_id)
 
 
+@dataclass(frozen=True)
+class ValueBinding:
+    """A variable context and its last value-changing statement at this point."""
+
+    context: DefinitionNode
+    event_id: int
+    label_event: int | None = None
+
+
+@dataclass
+class DataState:
+    active: dict[str, ValueBinding] = field(default_factory=dict)
+    boundary: LineRange | None = None
+    mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
+
+    def snapshot(self) -> DataState:
+        return DataState(self.active.copy(), self.boundary,
+                         {name: locations.copy() for name, locations in self.mentions.items()})
+
+
+@dataclass(frozen=True)
+class InputLink:
+    input: StatementInput
+    value_event: int | None
+    label_event: int | None
+
+
 @dataclass
 class _LineageState:
     nodes: list[DefinitionNode] = field(default_factory=list)
     by_variable: dict[str, list[DefinitionNode]] = field(default_factory=dict)
     lifecycle_by_variable: dict[str, list[LineRange]] = field(default_factory=dict)
     lifecycle_event_ids_by_variable: dict[str, list[int]] = field(default_factory=dict)
-    active: dict[str, DefinitionNode] = field(default_factory=dict)
-    active_by_root: dict[int, dict[str, DefinitionNode]] = field(default_factory=dict)
+    target_mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
+    datasets: dict[int, DataState] = field(default_factory=dict)
+    saved_datasets: dict[int, list[DataState]] = field(default_factory=dict)
+    links: dict[tuple[int, str], list[InputLink]] = field(default_factory=dict)
     known_variables: set[str] = field(default_factory=set)
     unbound_references: list[tuple[SourceOccurrence, RangeAttribution]] = field(
         default_factory=list
@@ -181,6 +213,7 @@ def build_project_graph(
         mode=spec.mode,
         ordered=spec.ordered,
         requested_files=spec.files,
+        registry_version=adapter.version(),
         manifest_path=spec.manifest_path,
         diagnostics=list(spec.diagnostics),
     )
@@ -475,58 +508,42 @@ def _record_include_terminal(
     descriptor = {"target": target, "reason": reason}
     if error:
         descriptor["error"] = error
-    for start_line, end_line in _available_project_intervals(project, line_range):
-        piece_range = _range_slice(line_range, start_line, end_line)
-        if reason == "resolved":
-            block = UnresolvedBlock(
-                range=piece_range,
-                reason="no_variable_attribution",
-                context={
-                    "include": target,
-                    "resolved": "true",
-                    "include_calls": _encode_include_calls([descriptor]),
-                },
-                statement=None,
-            )
-        else:
-            context = {"target": target, "reason": reason}
-            if error:
-                context["error"] = error
-            context["include_calls"] = _encode_include_calls([descriptor])
-            block = UnresolvedBlock(
-                range=piece_range,
-                reason="unresolved_include",
-                context=context,
-                statement=None,
-            )
-        project.unresolved.append(block)
-    if not _available_project_intervals(project, line_range):
-        existing = next(
-            (
-                block
-                for block in project.unresolved
-                if block.range.source == line_range.source
-                and block.range.start_line == line_range.start_line
-                and block.range.end_line == line_range.end_line
-                and "include_calls" in block.context
-                and block.reason == "no_variable_attribution"
-            ),
-            None,
+    context = {"include_calls": _encode_include_calls([descriptor])}
+    if reason == "resolved":
+        context.update(include=target, resolved="true")
+    else:
+        context.update(descriptor)
+    project.unresolved.append(
+        UnresolvedBlock(
+            range=line_range,
+            reason="no_variable_attribution" if reason == "resolved" else "unresolved_include",
+            context=context,
         )
-        if existing is not None:
-            calls = _decode_include_calls(existing.context.get("include_calls", "[]"))
-            calls.append(descriptor)
-            context = dict(existing.context)
-            context["include_calls"] = _encode_include_calls(calls)
-            replacement = UnresolvedBlock(
-                range=existing.range,
-                reason=existing.reason,
-                context=context,
-                statement=existing.statement,
-            )
-            position = project.unresolved.index(existing)
-            project.unresolved[position] = replacement
+    )
     project.include_terminal_keys.add(key)
+
+
+def legacy_derivation(
+    graph: ParsedGraph, variable: str, follow_parents: bool,
+) -> tuple[list[str], list[ProvenanceEvent], TraceSettings, list[UnresolvedMention]]:
+    """Use the same time-bound links while preserving single-file include traversal."""
+    project = ProjectGraph(root_path=graph.root_path, mode="legacy", ordered=True)
+    sources = {_canonical(parsed.path): parsed for parsed in graph.files}
+
+    def replay(parsed: ParsedFile) -> None:
+        occurrence = SourceOccurrence(parsed.path, 0, len(project.occurrences) + 1)
+        project.occurrences.append(occurrence)
+        for index, event in enumerate(_ordered_events(parsed.events)):
+            project.execution_events.append(ExecutionEvent(occurrence, event, index))
+            if event.kind == "include" and event.include_source is not None:
+                replay(sources[event.include_source])
+
+    if graph.files:
+        replay(graph.files[0])
+    state = _build_lineage(project, include_labels=graph.include_labels)
+    names, events = _select_derivation(project, state, variable, follow_parents)
+    settings = _settings(graph.registry_version, follow_parents, graph.include_labels)
+    return names, events, settings, state.target_mentions.get(variable, [])
 
 
 def _build_project_result(
@@ -537,13 +554,7 @@ def _build_project_result(
     include_labels: bool,
 ) -> TraceResult:
     state = _build_lineage(project, include_labels=include_labels)
-    if follow_parents:
-        ancestors, reachable_node_ids = _resolve_node_lineage(variable, state)
-    else:
-        ancestors = []
-        reachable_node_ids = {
-            node.node_id for node in state.by_variable.get(variable, [])
-        }
+    ancestors, events = _select_derivation(project, state, variable, follow_parents)
     first_source = _project_source(project)
     lineage_variables = [variable, *ancestors]
     return TraceResult(
@@ -558,22 +569,30 @@ def _build_project_result(
         input_mode=project.mode,
         project_files=project.project_files,
         variable_identities=_identities(state, project),
+        settings=_settings(project.registry_version, follow_parents, include_labels),
         manifest_path=project.manifest_path,
         project_diagnostics=list(project.diagnostics),
         provenance_chunk=build_provenance_chunk(
             variable,
             lineage_variables,
-            _project_provenance_events(
-                project,
-                state,
-                variable,
-                reachable_node_ids,
-            ),
+            events,
             ordering="execution" if project.ordered else "per_source",
             include_labels=include_labels,
             unresolved_blocks=project.unresolved,
             project_diagnostics=project.diagnostics,
+            target_mentions=state.target_mentions.get(variable, []),
         ),
+    )
+
+
+def _settings(registry_version: str, follow_parents: bool, include_labels: bool) -> TraceSettings:
+    from do2screen import __version__
+
+    return TraceSettings(
+        package_version=__version__,
+        registry_version=registry_version,
+        follow_parents=follow_parents,
+        include_labels=include_labels,
     )
 
 
@@ -594,16 +613,39 @@ def _build_lineage(
 
     for event_id, execution in enumerate(project.execution_events):
         event = execution.event
-        if event.kind != "records" or not event.attributions:
-            continue
-        _apply_event(
-            state,
-            event,
-            execution.occurrence,
-            event_id=event_id,
-            ordered=project.ordered,
-            include_labels=include_labels,
-        )
+        scope = 0 if project.ordered else execution.occurrence.root_order
+        dataset = state.datasets.setdefault(scope, DataState())
+        action = event.dataset_action
+        if action:
+            saved = state.saved_datasets.setdefault(scope, [])
+            if action == "preserve":
+                saved.append(dataset.snapshot())
+            elif action == "discard":
+                if saved:
+                    saved.pop()
+            elif action == "keep_listed":
+                retained = set(event.parent_variables)
+                dataset.mentions = {key: value for key, value in dataset.mentions.items() if key in retained}
+                dataset.active = {
+                    name: value for name, value in dataset.active.items() if name in retained
+                }
+            elif action == "restore_preserve" and saved:
+                dataset = saved[-1].snapshot()
+            elif action == "restore" and saved:
+                dataset = saved.pop()
+            else:
+                dataset = DataState(boundary=event.range)
+            state.datasets[scope] = dataset
+        if event.mentioned_names:
+            mention = UnresolvedMention(
+                range=event.range,
+                occurrence_sequence=execution.occurrence.sequence if project.ordered else None,
+            )
+            for name in event.mentioned_names:
+                dataset.mentions.setdefault(name, []).append(mention)
+                state.target_mentions.setdefault(name, []).append(mention)
+        if event.kind == "records" and event.attributions:
+            _apply_event(state, project, event_id, dataset, include_labels)
 
     if project.ordered:
         _add_ordered_diagnostics(project, state)
@@ -612,92 +654,108 @@ def _build_lineage(
     return state
 
 
-def _apply_event(
-    state: _LineageState,
-    event: ParsedEvent,
-    occurrence: SourceOccurrence,
+def _input_link(
+    project: ProjectGraph,
+    dataset: DataState,
+    name: str,
+    role: str,
     *,
-    event_id: int,
-    ordered: bool,
-    include_labels: bool,
-) -> None:
-    target_attrs = [
-        attribution
-        for attribution in event.attributions
-        if attribution.kind != "referenced"
-        and (attribution.kind != "labelled" or include_labels)
-    ]
-    reference_attrs = [
-        attribution
-        for attribution in event.attributions
-        if attribution.kind == "referenced"
-    ]
-    active = (
-        state.active
-        if ordered
-        else state.active_by_root.setdefault(occurrence.root_order, {})
+    unbound: bool = False,
+    unordered: bool = False,
+) -> InputLink:
+    binding = dataset.active.get(name)
+    definition = project.execution_events[binding.event_id] if binding else None
+    status = "external"
+    if definition is not None:
+        status = "located"
+    elif unordered:
+        status = "unordered"
+    elif unbound and dataset.boundary is None:
+        status = "unbound"
+    return InputLink(
+        StatementInput(
+            variable=name,
+            role=role,
+            definition=definition.event.range if definition else None,
+            definition_occurrence=(
+                definition.occurrence.sequence if definition and project.ordered else None
+            ),
+            status=status,
+            unresolved_mentions=dataset.mentions.get(name, []),
+            dataset_boundary=dataset.boundary if definition is None else None,
+        ),
+        binding.event_id if binding else None,
+        binding.label_event if binding else None,
     )
 
-    reference_nodes: list[tuple[RangeAttribution, DefinitionNode | None]] = []
-    for reference in reference_attrs:
-        parent = active.get(reference.variable)
-        candidates = (
-            state.cross_root_candidates.get(
-                (occurrence.root_order, reference.variable),
-                [],
-            )
-            if not ordered
-            else []
-        )
-        if not ordered and parent is None and candidates:
-            parent = None
-            state.unordered_cross_file_references.append((occurrence, reference))
-        if parent is None and reference.variable in state.known_variables:
-            state.unbound_references.append((occurrence, reference))
-        reference_nodes.append((reference, parent))
 
-    target_nodes: list[DefinitionNode] = []
-    for attribution in target_attrs:
-        state.lifecycle_by_variable.setdefault(attribution.variable, []).append(
-            attribution.range
+def _apply_event(
+    state: _LineageState,
+    project: ProjectGraph,
+    event_id: int,
+    dataset: DataState,
+    include_labels: bool,
+) -> None:
+    execution = project.execution_events[event_id]
+    event = execution.event
+    occurrence = execution.occurrence
+    references = [item for item in event.attributions if item.kind == "referenced"]
+    links: list[InputLink] = []
+    for reference in references:
+        name = reference.variable
+        unbound = name not in dataset.active and name in state.known_variables
+        unordered = unbound and bool(
+            state.cross_root_candidates.get((occurrence.root_order, name))
         )
-        state.lifecycle_event_ids_by_variable.setdefault(
-            attribution.variable, []
-        ).append(event_id)
-        if attribution.kind == "created":
+        if unordered:
+            state.unordered_cross_file_references.append((occurrence, reference))
+        if unbound and dataset.boundary is None:
+            state.unbound_references.append((occurrence, reference))
+        for role in event.input_roles.get(name, ["formula"]):
+            links.append(_input_link(project, dataset, name, role,
+                                     unbound=unbound, unordered=unordered))
+
+    for target in event.attributions:
+        kind, name = target.kind, target.variable
+        if kind == "referenced" or (kind == "labelled" and not include_labels):
+            continue
+        state.lifecycle_by_variable.setdefault(name, []).append(target.range)
+        state.lifecycle_event_ids_by_variable.setdefault(name, []).append(event_id)
+        previous = dataset.active.get(name)
+        inputs = list(links)
+        if kind == "modified" and event.reads_previous_value and not any(
+            link.input.variable == name for link in inputs
+        ):
+            inputs.append(_input_link(project, dataset, name, "previous_value"))
+        state.links[event_id, name] = inputs
+
+        node = previous.context if previous else None
+        if kind == "created" or (kind == "modified" and node is None):
             node = DefinitionNode(
-                node_id=len(state.nodes),
-                variable=attribution.variable,
-                source=occurrence.source,
-                occurrence_sequence=occurrence.sequence,
-                root_order=occurrence.root_order,
-                first_creation_line=attribution.range.start_line,
+                node_id=len(state.nodes), variable=name, source=occurrence.source,
+                occurrence_sequence=occurrence.sequence, root_order=occurrence.root_order,
+                first_creation_line=target.range.start_line if kind == "created" else None,
             )
             state.nodes.append(node)
-            state.by_variable.setdefault(node.variable, []).append(node)
-            active[node.variable] = node
-            node.lifecycle_ranges.append(attribution.range)
-            node.lifecycle_event_ids.append(event_id)
-            target_nodes.append(node)
-            continue
-
-        node = active.get(attribution.variable)
+            state.by_variable.setdefault(name, []).append(node)
         if node is not None:
-            node.lifecycle_ranges.append(attribution.range)
-            node.lifecycle_event_ids.append(event_id)
-            target_nodes.append(node)
-        if attribution.kind == "dropped":
-            active.pop(attribution.variable, None)
-
-    for reference, parent in reference_nodes:
-        if parent is None and reference.variable in state.known_variables:
-            continue
-        for node in target_nodes:
-            node.add_parent(reference.variable, parent.node_id if parent else None)
+            node.lifecycle_ranges.append(target.range)
+            for link in inputs:
+                source = dataset.active.get(link.input.variable)
+                if link.input.variable != name:
+                    node.add_parent(link.input.variable, source.context.node_id if source else None)
+        if kind in ("created", "modified"):
+            dataset.mentions.pop(name, None)
+            dataset.active[name] = ValueBinding(node, event_id)
+        elif kind == "labelled" and previous:
+            dataset.active[name] = ValueBinding(previous.context, previous.event_id, event_id)
+        elif kind == "dropped":
+            dataset.mentions.pop(name, None)
+            dataset.active.pop(name, None)
 
     if event.effect == "renames":
-        for reference in reference_attrs:
-            active.pop(reference.variable, None)
+        for reference in references:
+            dataset.active.pop(reference.variable, None)
 
 
 def _add_ordered_diagnostics(
@@ -885,70 +943,65 @@ def _build_cross_root_candidate_index(
     return result
 
 
-def _resolve_node_lineage(
-    variable: str,
-    state: _LineageState,
-) -> tuple[list[str], set[int]]:
-    """Resolve names and occurrence-qualified nodes in first-reference DFS order."""
-    result: list[str] = []
-    seen_names: set[str] = {variable}
-    visited_nodes: set[int] = set()
-    for root in state.by_variable.get(variable, []):
-        if root.node_id in visited_nodes:
-            continue
-        visited_nodes.add(root.node_id)
-        stack: list[tuple[DefinitionNode, int]] = [(root, 0)]
-        while stack:
-            node, index = stack[-1]
-            if index >= len(node.parent_names):
-                stack.pop()
-                continue
-            stack[-1] = (node, index + 1)
-            name = node.parent_names[index]
-            parent_id = node.parent_nodes[index]
-            if name not in seen_names:
-                seen_names.add(name)
-                result.append(name)
-            if parent_id is not None and parent_id not in visited_nodes:
-                parent = state.nodes[parent_id]
-                visited_nodes.add(parent.node_id)
-                stack.append((parent, 0))
-    return result, visited_nodes
-
-
-def _resolve_node_ancestors(variable: str, state: _LineageState) -> list[str]:
-    """Resolve occurrence-qualified nodes in first-reference DFS order."""
-    ancestors, _ = _resolve_node_lineage(variable, state)
-    return ancestors
-
-
-def _project_provenance_events(
+def _select_derivation(
     project: ProjectGraph,
     state: _LineageState,
     variable: str,
-    reachable_node_ids: set[int],
+    follow_parents: bool,
+) -> tuple[list[str], list[ProvenanceEvent]]:
+    """Walk backward from every target event through time-bound value inputs."""
+    ancestors: list[str] = []
+    seen_names = {variable}
+    selected: dict[int, set[str]] = {}
+    roots = state.lifecycle_event_ids_by_variable.get(variable, [])
+    # Keep first-reference, depth-first order without recursing on long do-files.
+    pending = [(variable, event_id) for event_id in reversed(roots)]
+    while pending:
+        name, event_id = pending.pop()
+        if name not in seen_names:
+            seen_names.add(name)
+            ancestors.append(name)
+        if event_id is None or name in selected.get(event_id, set()):
+            continue
+        selected.setdefault(event_id, set()).add(name)
+        if not follow_parents:
+            continue
+        for link in reversed(state.links.get((event_id, name), [])):
+            if link.input.status == "unordered":
+                continue
+            if link.input.status == "unbound" and project.mode != "legacy":
+                continue
+            if link.label_event is not None:
+                selected.setdefault(link.label_event, set()).add(link.input.variable)
+            pending.append((link.input.variable, link.value_event))
+
+    return ancestors, _project_provenance_events(project, state, selected)
+
+
+def _project_provenance_events(
+    project: ProjectGraph, state: _LineageState, selected: dict[int, set[str]],
 ) -> list[ProvenanceEvent]:
-    """Select exact lifecycle event occurrences from reachable definition nodes."""
-    selected_event_ids = {
-        event_id
-        for node in state.nodes
-        if node.node_id in reachable_node_ids
-        for event_id in node.lifecycle_event_ids
-    }
-    selected_event_ids.update(
-        event_id
-        for event_id in state.lifecycle_event_ids_by_variable.get(variable, [])
-    )
+    """Collect just the effects and input evidence reached by the backward walk."""
     events: list[tuple[int, ProvenanceEvent]] = []
     for event_id, execution in enumerate(project.execution_events):
-        if event_id not in selected_event_ids:
+        if event_id not in selected:
             continue
         events.append(
             (
                 event_id,
                 ProvenanceEvent(
                     range=execution.event.range,
-                    attributions=tuple(execution.event.attributions),
+                    attributions=tuple(
+                        item for item in execution.event.attributions
+                        if item.variable in selected[event_id] and item.kind != "referenced"
+                    ),
+                    inputs=tuple(
+                        link.input
+                        for item in execution.event.attributions
+                        if item.variable in selected[event_id] and item.kind != "referenced"
+                        for link in state.links.get((event_id, item.variable), [])
+                    ),
+                    statement_text=execution.event.statement_text,
                     occurrence_sequence=(
                         execution.occurrence.sequence if project.ordered else None
                     ),
@@ -1063,90 +1116,9 @@ def _is_within(root: str, path: str) -> bool:
         return False
 
 
-def _available_project_intervals(
-    project: ProjectGraph,
-    line_range: LineRange,
-) -> list[tuple[int, int]]:
-    blocked: set[int] = set()
-    for attribution in project.attributions:
-        if attribution.range.source != line_range.source:
-            continue
-        blocked.update(
-            range(
-                attribution.range.start_line,
-                attribution.range.end_line + 1,
-            )
-        )
-    for block in project.unresolved:
-        if block.range.source != line_range.source:
-            continue
-        blocked.update(range(block.range.start_line, block.range.end_line + 1))
-    return _open_intervals(line_range.start_line, line_range.end_line, blocked)
-
-
-def _open_intervals(
-    start_line: int,
-    end_line: int,
-    blocked: set[int],
-) -> list[tuple[int, int]]:
-    intervals: list[tuple[int, int]] = []
-    interval_start: int | None = None
-    for line in range(start_line, end_line + 1):
-        if line in blocked:
-            if interval_start is not None:
-                intervals.append((interval_start, line - 1))
-                interval_start = None
-        elif interval_start is None:
-            interval_start = line
-    if interval_start is not None:
-        intervals.append((interval_start, end_line))
-    return intervals
-
-
-def _range_slice(
-    line_range: LineRange,
-    start_line: int,
-    end_line: int,
-) -> LineRange:
-    offset = start_line - line_range.start_line
-    return LineRange(
-        source=line_range.source,
-        start_line=start_line,
-        end_line=end_line,
-        comment_start_line=(
-            line_range.comment_start_line
-            if start_line == line_range.start_line
-            else None
-        ),
-        comment_end_line=(
-            line_range.comment_end_line
-            if start_line == line_range.start_line
-            else None
-        ),
-        source_lines=line_range.source_lines[
-            offset : offset + end_line - start_line + 1
-        ],
-    )
-
-
 def _encode_include_calls(calls: list[dict[str, str]]) -> str:
     """Serialize same-line include outcomes deterministically in a context value."""
     return json.dumps(calls, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
-
-
-def _decode_include_calls(value: str) -> list[dict[str, str]]:
-    """Decode the private same-line include outcome context defensively."""
-    try:
-        decoded = json.loads(value)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(decoded, list):
-        return []
-    return [
-        {str(key): str(item) for key, item in entry.items()}
-        for entry in decoded
-        if isinstance(entry, dict)
-    ]
 
 
 def _contains_include_macro(text: str) -> bool:
