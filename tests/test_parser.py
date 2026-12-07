@@ -8,12 +8,11 @@ from do2screen.parser import Parser
 from do2screen.registry import RegistryAdapter
 from tests.conftest import write_do
 from tests.invariant import assert_no_dropped_lines
-from tests.mock_registry import MockStataRegistry
 
 
 def parse(tmp_path: Path, text: str, filename: str = "main.do"):
     path = write_do(tmp_path, filename, text)
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     return Parser(registry).parse_graph(str(path)), path
 
 
@@ -67,7 +66,7 @@ def test_label_attribution(tmp_path):
     # Default: label events excluded from lifecycle slices.
     assert "income" not in graph.lifecycle
 
-    parser = Parser(RegistryAdapter(module=MockStataRegistry()), include_labels=True)
+    parser = Parser(RegistryAdapter(), include_labels=True)
     g2 = parser.parse_graph(str(write_do(tmp_path, "incl.do", text)))
     assert g2.lifecycle["income"]
 
@@ -169,7 +168,7 @@ def test_include_missing(tmp_path):
 def test_include_cycle(tmp_path):
     write_do(tmp_path, "a.do", 'include "b.do"\nget = 1\n')
     write_do(tmp_path, "b.do", 'include "a.do"\nget2 = 1\n')
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     graph = Parser(registry).parse_graph(str(tmp_path / "a.do"))
     assert "unresolved_include" in reasons(graph)
 

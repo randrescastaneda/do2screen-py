@@ -1,8 +1,4 @@
-"""Shared pytest fixtures and helpers.
-
-All tracing helpers here use the mock registry so the full classification path
-runs deterministically without requiring the optional upstream registry.
-"""
+"""Shared fixtures using the same command dictionary as public tracing."""
 
 from __future__ import annotations
 
@@ -13,12 +9,11 @@ import pytest
 from do2screen.parser import Parser
 from do2screen.registry import RegistryAdapter
 from do2screen.trace import build_result
-from tests.mock_registry import MockStataRegistry
 
 
 @pytest.fixture
 def registry():
-    return RegistryAdapter(module=MockStataRegistry())
+    return RegistryAdapter()
 
 
 @pytest.fixture
@@ -41,9 +36,9 @@ def trace_text(
     include_labels: bool = False,
     filename: str = "file.do",
 ):
-    """Trace ``variable`` through a temporary do file using the mock registry."""
+    """Trace ``variable`` through a temporary do file using the installed registry."""
     path = write_do(tmp_path, filename, text)
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     parser = Parser(registry, include_labels=include_labels)
     graph = parser.parse_graph(str(path))
     return build_result(graph, variable, follow_parents=follow_parents), path

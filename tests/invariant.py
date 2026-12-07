@@ -28,14 +28,13 @@ from do2screen.parser import Parser
 from do2screen.registry import RegistryAdapter
 from do2screen.scanner import scan
 from do2screen.trace import coverage_of
-from tests.mock_registry import MockStataRegistry
 
 
 def parse_fixture(path: str | Path):
-    """Parse a do file with the mock registry; return (scan, parsed_graph)."""
+    """Parse a do file with the installed registry; return (scan, parsed_graph)."""
     text = Path(path).read_text(encoding="utf-8")
     scanned = scan(text)
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     parser = Parser(registry)
     graph = parser.parse_graph(str(path))
     return scanned, graph
@@ -64,7 +63,7 @@ def unresolved_lines_from_records(graph) -> set[int]:
 
 def assert_no_dropped_lines(path: str | Path):
     """Assert the no-dropped-lines invariant for a fixture and its includes."""
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     graph = Parser(registry).parse_graph(str(path))
 
     # Per-source checks: every traversed file's executable set equals its
@@ -96,7 +95,7 @@ def assert_no_dropped_lines(path: str | Path):
 def assert_coverage_match(path: str | Path) -> None:
     """Assert graph coverage equals direct attributed/executable (source, line)
     counts computed independently."""
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     graph = Parser(registry).parse_graph(str(path))
 
     executable_pairs: set[tuple[str, int]] = set()

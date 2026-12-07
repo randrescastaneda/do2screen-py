@@ -195,9 +195,8 @@ def test_source_lines_preserve_crlf_and_bom_decoding(tmp_path):
     from do2screen.parser import Parser
     from do2screen.registry import RegistryAdapter
     from do2screen.trace import build_result
-    from tests.mock_registry import MockStataRegistry
 
-    graph = Parser(RegistryAdapter(module=MockStataRegistry())).parse_graph(str(path))
+    graph = Parser(RegistryAdapter()).parse_graph(str(path))
     physical = build_result(graph, "x", follow_parents=True)
     assert physical.ranges[0].source_lines == ["gen x = 1"]
     assert physical.ranges[1].source_lines == ["replace x = 2"]
@@ -209,9 +208,8 @@ def test_source_lines_are_present_on_unresolved_ranges(tmp_path):
     from do2screen.parser import Parser
     from do2screen.registry import RegistryAdapter
     from do2screen.trace import build_result
-    from tests.mock_registry import MockStataRegistry
 
-    graph = Parser(RegistryAdapter(module=MockStataRegistry())).parse_graph(str(path))
+    graph = Parser(RegistryAdapter()).parse_graph(str(path))
     result = build_result(graph, "x", follow_parents=True)
     unresolved = next(block for block in result.unresolved_blocks if block.range.start_line == 2)
     assert unresolved.range.source_lines == ["not_a_command y"]
@@ -224,9 +222,8 @@ def test_source_lines_preserve_continuation_physical_range(tmp_path):
     from do2screen.parser import Parser
     from do2screen.registry import RegistryAdapter
     from do2screen.trace import build_result
-    from tests.mock_registry import MockStataRegistry
 
-    graph = Parser(RegistryAdapter(module=MockStataRegistry())).parse_graph(str(path))
+    graph = Parser(RegistryAdapter()).parse_graph(str(path))
     result = build_result(graph, "x", follow_parents=True)
     assert result.ranges[0].start_line == 1
     assert result.ranges[0].end_line == 2
@@ -243,9 +240,8 @@ def test_source_lines_preserve_semicolon_multiline_range(tmp_path):
     from do2screen.parser import Parser
     from do2screen.registry import RegistryAdapter
     from do2screen.trace import build_result
-    from tests.mock_registry import MockStataRegistry
 
-    graph = Parser(RegistryAdapter(module=MockStataRegistry())).parse_graph(str(path))
+    graph = Parser(RegistryAdapter()).parse_graph(str(path))
     result = build_result(graph, "x", follow_parents=True)
     modified = next(item for item in result.attributed_ranges if item.kind == "modified")
     assert modified.range.start_line == 2
@@ -264,9 +260,8 @@ def test_source_lines_preserve_replacement_characters(tmp_path, capsys):
     from do2screen.parser import Parser
     from do2screen.registry import RegistryAdapter
     from do2screen.trace import build_result
-    from tests.mock_registry import MockStataRegistry
 
-    graph = Parser(RegistryAdapter(module=MockStataRegistry())).parse_graph(str(path))
+    graph = Parser(RegistryAdapter()).parse_graph(str(path))
     result = build_result(graph, "x", follow_parents=True)
     assert result.unresolved_blocks[0].range.source_lines == ["\ufffdunknown y"]
     assert "warning" in capsys.readouterr().err

@@ -27,7 +27,6 @@ from do2screen.parser import Parser
 from do2screen.registry import RegistryAdapter
 from do2screen.trace import build_result
 from tests.invariant import assert_no_dropped_lines
-from tests.mock_registry import MockStataRegistry
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 FIXTURE_DO = FIXTURE_DIR / "tricky_harmonization.do"
@@ -212,8 +211,8 @@ def _trace_variable(
     include_labels: bool = True,
     follow_parents: bool = True,
 ) -> TraceResult:
-    """Trace a variable through the fixture using the mock registry."""
-    registry = RegistryAdapter(module=MockStataRegistry())
+    """Trace a variable through the fixture using the installed registry."""
+    registry = RegistryAdapter()
     parser = Parser(registry, include_labels=include_labels)
     graph = parser.parse_graph(str(fixture_path))
     return build_result(graph, variable, follow_parents=follow_parents)
@@ -221,7 +220,7 @@ def _trace_variable(
 
 def _trace_graph(fixture_path: Path):
     """Parse the fixture and return the full ParsedGraph."""
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     parser = Parser(registry, include_labels=True)
     return parser.parse_graph(str(fixture_path))
 
@@ -329,7 +328,7 @@ class TestPerVariable:
     # -- Helper to get the graph directly --------------------------------
 
     def _graph(self):
-        registry = RegistryAdapter(module=MockStataRegistry())
+        registry = RegistryAdapter()
         parser = Parser(registry, include_labels=True)
         return parser.parse_graph(str(self.fixture_path))
 
