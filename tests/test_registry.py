@@ -129,3 +129,21 @@ def test_registry_module_is_never_imported_at_import_time():
 
     assert importlib.util.find_spec("do2screen.registry") is not None
     assert registry_module._MODULE_NAME == "stata_registry"
+
+
+def test_old_registry_cannot_silently_link_across_dataset_changes(tmp_path):
+    from do2screen.parser import Parser
+
+    class BeforeRoles(RegistryWithFault):
+        __version__ = "0.4.0"
+        command_role = None
+
+    registry = RegistryAdapter(module=BeforeRoles())
+    with pytest.raises(RegistryIncompatibilityError, match="command_role"):
+        registry.ensure_source_driver()
+    source = tmp_path / "loaded.do"
+    source.write_text('gen x = a\nuse "new", clear\ngen out = x\n', encoding="utf-8")
+    graph = Parser(registry).parse_graph(source)
+    assert graph.attributions == []
+    assert [block.range.start_line for block in graph.unresolved] == [1, 2, 3]
+    assert all("0.5.0" in block.context["registry_error"] for block in graph.unresolved)

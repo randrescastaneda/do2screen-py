@@ -179,6 +179,9 @@ class Shape:
     option_name: str | None = None
     qualifier_sources: list[str] = field(default_factory=list)
     has_macro: bool = False
+    group_sources: list[str] = field(default_factory=list)
+    restricted: bool = False
+    literal_varlist: bool = False
 
 
 def _qualifier_start(tokens: list[Token]) -> int:
@@ -247,6 +250,12 @@ def _variable_like_sequence(tokens: list[Token], stop: int) -> list[str]:
                 used.add(var)
                 seen.append(var)
     return seen
+
+
+def literal_mentions(code: str) -> tuple[str, ...]:
+    """Candidate variable names in masked command arguments, without expanding macros."""
+    arguments = tokenize(code)[1:]
+    return tuple(_variable_like_sequence(arguments, len(arguments)))
 
 
 def _top_level_comma(tokens: list[Token]) -> int:
@@ -321,43 +330,46 @@ def _mapping_shape(tokens: list[Token]) -> Shape | None:
 
 
 def _restructure_shape(tokens: list[Token]) -> Shape | None:
-    """Recognize a match-specification restructure shape.
-
-    The registry supplies the ``restructures`` effect, but scalar effect
-    metadata does not describe command-specific output variables. A leading
-    three-token match specification followed by source tokens is the only
-    generic shape recognized here. A top-level option separator makes the
-    generated result ambiguous, so the parser reports no variable attribution
-    rather than guessing.
-    """
-    if not tokens:
-        return None
+    """Read literal match keys and the requested name of the merge-result variable."""
     comma = _top_level_comma(tokens)
     before_options = tokens[:comma]
-    if len(before_options) < 4:
+    if len(before_options) < 5 or before_options[1].text != ":":
         return None
-    if not any(token.text == "using" for token in before_options):
+    if any(before_options[i].text not in ("1", "m") for i in (0, 2)):
         return None
-    match_spec = before_options[:3]
-    if match_spec[1].text != ":":
+    using = next((i for i, token in enumerate(before_options) if token.text == "using"), None)
+    if using is None or using < 4:
         return None
-    if not (
-        is_numeric(match_spec[0].text)
-        or _IDENT_RE.match(match_spec[0].text)
-    ):
+    keys = before_options[3:using]
+    if any(not _IDENT_RE.fullmatch(token.text) for token in keys):
         return None
-    if not (
-        is_numeric(match_spec[2].text)
-        or _IDENT_RE.match(match_spec[2].text)
-    ):
-        return None
-    has_nogen = comma < len(tokens) and any(
-        token.text == "nogen" for token in tokens[comma + 1 :]
-    )
+    result = "_merge"
+    options = tokens[comma + 1 :]
+    index = 0
+    while index < len(options):
+        name = options[index].text
+        index += 1
+        args = []
+        if index < len(options) and options[index].text == "(":
+            start = index + 1
+            depth = 1
+            index += 1
+            while index < len(options) and depth:
+                depth += (options[index].text == "(") - (options[index].text == ")")
+                index += 1
+            if depth:
+                return None
+            args = options[start : index - 1]
+        if len(name) >= 3 and "generate".startswith(name):
+            if len(args) != 1 or not _IDENT_RE.fullmatch(args[0].text):
+                return None
+            result = args[0].text
+        elif len(name) >= 5 and "nogenerate".startswith(name):
+            result = ""
     return Shape(
         "restructure",
-        targets=[] if has_nogen else ["_merge"],
-        sources=[],
+        targets=[result] if result else [],
+        sources=[token.text for token in keys if token.text not in _SYSTEM_NAMES],
     )
 
 
@@ -374,14 +386,60 @@ def _label_shape(tokens: list[Token]) -> Shape | None:
     return None
 
 
+def grouping_variables(tokens: list[Token]) -> list[str] | None:
+    """Read literal grouping and sort variables. Wildcard/range expansion needs data."""
+    names = []
+    for token in tokens[:_top_level_comma(tokens)]:
+        if token.text in ("(", ")"):
+            continue
+        if not _IDENT_RE.fullmatch(token.text) or token.text in _SYSTEM_NAMES:
+            return None
+        if token.text not in names:
+            names.append(token.text)
+    return names or None
+
+
 def analyze(code: str) -> Shape:
+    """Separate inputs in the expression, condition and grouping option."""
+    tokens = tokenize(code)
+    comma = _top_level_comma(tokens)
+    qualifier = _qualifier_start(tokens[:comma])
+    end = comma
+    if qualifier < comma and tokens[qualifier].text == "if":
+        tail = tokens[qualifier + 1 : comma]
+        end = qualifier + 1 + _qualifier_start(tail)
+    body = list(tokens[:qualifier]) + tokens[comma:]
+    shape = _analyze_body(body)
+    shape.has_macro = any(is_macro(tok.text) for tok in tokens)
+    shape.restricted = qualifier < comma
+    if shape.restricted and tokens[qualifier].text == "if":
+        condition = tokens[qualifier + 1 : end]
+        shape.qualifier_sources = _variable_like_sequence(condition, len(condition))
+        if shape.kind == "none" and not body:
+            shape.kind = "varlist"
+    depth = 0
+    for i in range(comma + 1, len(tokens)):
+        text = tokens[i].text
+        if depth == 0 and text == "by" and i + 1 < len(tokens) and tokens[i + 1].text == "(":
+            close = next(
+                (j for j in range(i + 2, len(tokens)) if tokens[j].text == ")"), len(tokens)
+            )
+            groups = grouping_variables(tokens[i + 2 : close])
+            if groups is None or close == len(tokens):
+                return Shape("unsupported", targets=[], sources=[], has_macro=shape.has_macro)
+            shape.group_sources = groups
+        depth += (text == "(") - (text == ")")
+    shape.literal_varlist = all(_IDENT_RE.fullmatch(t.text) for t in tokens[:qualifier])
+    return shape
+
+
+def _analyze_body(tokens: list[Token]) -> Shape:
     """Analyze a statement's code-only text (command token already removed).
 
     Never guesses: when no shape matches, returns ``kind="none"`` with no
     targets and no sources. Macro presence is reported separately so the parser
     can emit ``macro_or_loop`` unresolved blocks without expanding anything.
     """
-    tokens = tokenize(code)
     has_macro = any(is_macro(tok.text) for tok in tokens)
 
     # Assignment: LHS identifier before a top-level single ``=``.
@@ -398,7 +456,7 @@ def analyze(code: str) -> Shape:
             if names:
                 targets = names
                 break
-        stop = _qualifier_start(tokens)
+        stop = _top_level_comma(tokens)
         rhs_count = max(0, stop - (assign_idx + 1))
         sources = _variable_like_sequence(tokens[assign_idx + 1 :], rhs_count)
         return Shape(
@@ -437,28 +495,10 @@ def analyze(code: str) -> Shape:
             has_macro=has_macro,
         )
 
-    # Plain varlist: variable-like tokens before options/qualifiers. When a
-    # command has no target before an ``if`` qualifier (for example ``drop if
-    # _merge == 2``), the qualifier is the only structural source available.
-    qualifier = _qualifier_start(tokens)
-    options = _top_level_comma(tokens)
-    stop = min(qualifier, options)
-    varlist = _variable_like_sequence(tokens, stop)
-    qualifier_sources: list[str] = []
-    if qualifier < len(tokens):
-        qualifier_sources = _variable_like_sequence(
-            tokens[qualifier + 1 :], len(tokens) - qualifier - 1
-        )
-    if varlist or qualifier_sources:
-        return Shape(
-            "varlist",
-            targets=varlist,
-            sources=[],
-            qualifier_sources=[
-                source for source in qualifier_sources if source not in varlist
-            ],
-            has_macro=has_macro,
-        )
+    # Qualifiers have already been separated from positional arguments.
+    varlist = _variable_like_sequence(tokens, _top_level_comma(tokens))
+    if varlist:
+        return Shape("varlist", targets=varlist, sources=[], has_macro=has_macro)
     if has_macro:
         return Shape("macro", targets=[], sources=[], has_macro=True)
     return Shape("none", targets=[], sources=[], has_macro=False)

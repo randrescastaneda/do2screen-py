@@ -30,11 +30,14 @@ def test_assignment_excludes_function_call_name():
     assert shape.sources == ["y", "z"]
 
 
-def test_assignment_excludes_qualifier_after_if():
+def test_assignment_records_condition_separately_from_the_expression():
     shape = grammar.analyze("x = y if z == 1")
     assert shape.sources == ["y"]
+    assert shape.qualifier_sources == ["z"]
     shape2 = grammar.analyze("x = a in 1/5")
     assert shape2.sources == ["a"]
+    assert shape2.qualifier_sources == []
+    assert shape2.restricted
 
 
 def test_assignment_excludes_system_names():
@@ -111,3 +114,10 @@ def test_assignment_ignores_internal_operators():
     shape = grammar.analyze("x = y == z")
     assert shape.kind == "assignment"
     assert shape.sources == ["y", "z"]
+
+
+def test_condition_and_grouping_option_with_commas_inside_functions():
+    shape = grammar.analyze("out = total(pay) if inlist(region, 1, 2) in 1/30, by(unit)")
+    assert shape.sources == ["pay"]
+    assert shape.qualifier_sources == ["region"]
+    assert shape.group_sources == ["unit"]

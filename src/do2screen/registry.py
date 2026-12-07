@@ -10,16 +10,15 @@ documented contract the registry must satisfy:
   command prefix that must be stripped before classification.
 - ``variable_effect(command: str) -> str`` -- one of ``creates``, ``modifies``,
    ``renames``, ``removes``, ``labels``, ``restructures``, ``none``.
+- ``command_role(token: str) -> str | None`` -- structural behavior such as
+  retaining listed variables or replacing a dataset.
 - ``is_include(token: str) -> bool`` -- whether a token resolves to an explicit
   source-driver command in the upstream registry.
 
 The registry is deliberately an optional runtime dependency: constructing the
 adapter never fails, but calling registry-backed methods raises
 ``RegistryIncompatibilityError`` when the package is absent or the API
-does not match the contract. The ``[registry]`` extra obtains the latest
-upstream repository revision at installation or upgrade time; runtime tracing
-does not access the network. This package must install and run all of its
-registry-independent tests without ``stata_registry`` present.
+does not match the contract. Runtime tracing does not access the network.
 """
 
 from __future__ import annotations
@@ -31,8 +30,8 @@ import sys
 from typing import Any
 
 #: Methods the registry must expose for this adapter to function.
-_REQUIRED_METHODS = ("canonical_command", "is_prefix", "variable_effect")
-_SOURCE_DRIVER_MIN_VERSION = (0, 4, 0)
+_REQUIRED_METHODS = ("canonical_command", "is_prefix", "variable_effect", "command_role")
+_SOURCE_DRIVER_MIN_VERSION = (0, 5, 0)
 
 _MODULE_NAME = "stata_registry"
 
@@ -109,7 +108,7 @@ class RegistryAdapter:
     def describe_issue(self) -> str:
         """Human-readable reason the adapter cannot serve registry lookups."""
         action = (
-            f"install `stata-registry` compatible with the documented contract "
+            f"install `stata-registry>=0.5.0` compatible with the documented contract "
             f"({', '.join(_REQUIRED_METHODS)})"
         )
         if self._module is None:
@@ -162,6 +161,16 @@ class RegistryAdapter:
                 f"Registry prefix lookup failed for {token!r}: {exc}"
             ) from exc
 
+    def command_role(self, command: str) -> str | None:
+        """Return optional upstream details about which variables a command affects."""
+        module = self._require()
+        try:
+            return module.command_role(command)
+        except Exception as exc:
+            raise RegistryIncompatibilityError(
+                f"Registry command-role lookup failed for {command!r}: {exc}"
+            ) from exc
+
     def variable_effect(self, command: str) -> str:
         """Return the dataset effect of a canonical command: ``creates``,
         ``modifies``, ``renames``, ``removes``, ``labels``, ``restructures``,
@@ -208,7 +217,7 @@ class RegistryAdapter:
         if version == "unknown" or not _version_at_least_source_driver(version):
             raise RegistryIncompatibilityError(
                 f"Registry v{version} is too old for project source tracing; "
-                "install `stata-registry>=0.4.0`."
+                "install `stata-registry>=0.5.0`."
             )
 
     def _require_source_driver(self) -> Any:
@@ -232,7 +241,7 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 
 def _version_at_least_source_driver(version: str) -> bool:
-    """Return whether *version* is a released ``0.4.0`` or newer version."""
+    """Return whether *version* is a released ``0.5.0`` or newer version."""
     match = re.match(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$", version)
     if match is None:
         return False
