@@ -88,6 +88,24 @@ directory discovery is deterministic but unordered.
 
 ---
 
+### UnresolvedMention
+
+::: do2screen.models.UnresolvedMention
+
+---
+
+### StatementInput
+
+::: do2screen.models.StatementInput
+
+---
+
+### TraceSettings
+
+::: do2screen.models.TraceSettings
+
+---
+
 ### ProvenanceStatement
 
 ::: do2screen.models.ProvenanceStatement

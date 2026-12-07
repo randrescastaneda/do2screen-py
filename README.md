@@ -35,13 +35,13 @@ Until `stata-registry` is available on PyPI, install it separately from its
 source repository when full command attribution or project tracing is needed:
 
 ```sh
-python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@main"
+python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@16a5d6605d8319b492f5d9bb72f108cbef9876cd"
 ```
 
 The base install remains usable without the registry; commands that cannot be
 resolved are classified as `unknown_command` unresolved blocks rather than
-being dropped. Project APIs require a conformant `stata-registry>=0.4.0`
-source-driver capability and fail explicitly when it is unavailable.
+being dropped. Project APIs require `stata-registry>=0.5.0` with
+command roles and source-file support and fail explicitly when it is unavailable.
 
 ## Command line
 
@@ -96,9 +96,9 @@ performs no network calls, randomness, or environment-dependent lookups.
 - `ranges` — lifecycle line ranges of the traced variable (created, modified,
   and dropped by default; labelled when `include_labels=True`) across the root
   file and its includes.
-- `ancestors` — recursively resolved dependency variables.
-- `attributed_ranges` — the complete audit inventory (lifecycle *and*
-  dependency references) for all variables in all traversed sources.
+- `ancestors` — variables supplying values, conditions, or groups when the selected steps ran.
+- `settings` — package version, command dictionary version, and tracing options.
+- `attributed_ranges` — physical lines attributed to variables. A line shared with an unresolved statement belongs to `unresolved_blocks`. Its confirmed statements remain available in the corresponding variable report.
 - `unresolved_blocks` — regions the parser recognized but could not attribute,
   reported explicitly rather than dropped. Reasons: `macro_or_loop`,
   `unknown_command`, `unsupported_effect`, `unsupported_syntax`,
@@ -137,14 +137,9 @@ physical source.
 
 ### Markdown output
 
-Markdown output contains `# Variable provenance: TARGET`, the standalone
-execution disclaimer, lineage names, the ordering assessment, and one contiguous
-fenced `stata` block under `## Resolved lineage code`. The
-`## Potential replication context` section lists every unresolved block with its
-reason, range, context, statement, and source lines, followed by every project
-diagnostic. If no selected lifecycle statement exists, the section says so
-explicitly. Structured `provenance_chunk.statements` is the source of truth for
-renderers; `text` is the deterministic display form.
+Run `do2screen analysis.do income --format markdown` to see how each input contributes to `income`. Each step shows its source location, the exact statement and the role of each input. When an earlier definition is available, the report gives its location. File-wide context preserves code whose effect could not be established.
+
+Python callers can inspect the same evidence in `result.provenance_chunk.statements`. The `statement_text` field distinguishes statements sharing a line. The `inputs` field records each input and its source when known.
 
 ## Registry boundary
 
@@ -183,6 +178,8 @@ pytest
 python -m build
 python -m twine check --strict dist/*
 ```
+
+Install the command dictionary listed above to run the full test suite. The [reference cases](tests/fixtures/stata_reference/README.md) explain how to repeat the live comparison in Stata.
 
 See `.cg-docs/plans/2026-08-21-project-wide-tracing-with-source-lines.md` for the
 project-wide implementation plan and `AGENTS.md` for the hard invariants this
