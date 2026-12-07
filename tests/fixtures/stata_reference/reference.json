@@ -1,0 +1,170 @@
+[
+  {
+    "source": "ex_gen_replace.do",
+    "variable": "income",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      9,
+      10,
+      13,
+      14,
+      15
+    ]
+  },
+  {
+    "source": "ex_gen_replace.do",
+    "variable": "income",
+    "include_labels": true,
+    "follow_parents": true,
+    "lines": [
+      9,
+      10,
+      13,
+      14,
+      15,
+      25
+    ]
+  },
+  {
+    "source": "ex_gen_replace.do",
+    "variable": "income",
+    "include_labels": false,
+    "follow_parents": false,
+    "lines": [
+      13,
+      14,
+      15
+    ]
+  },
+  {
+    "source": "ex_gen_replace.do",
+    "variable": "hhincome",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      9,
+      10,
+      13,
+      14,
+      15,
+      18
+    ]
+  },
+  {
+    "source": "ex_gen_replace.do",
+    "variable": "wages",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      9,
+      30
+    ]
+  },
+  {
+    "source": "ex_egen_rename.do",
+    "variable": "edlev",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      9,
+      15
+    ]
+  },
+  {
+    "source": "ex_egen_rename.do",
+    "variable": "wage_num",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      19,
+      20
+    ]
+  },
+  {
+    "source": "ex_egen_rename.do",
+    "variable": "sex",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      8
+    ]
+  },
+  {
+    "source": "ex_comments_delimit.do",
+    "variable": "longvar",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      2,
+      4,
+      6
+    ]
+  },
+  {
+    "source": "ex_foreach_loops.do",
+    "variable": "avg_score",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      8,
+      11,
+      12,
+      16,
+      17
+    ]
+  },
+  {
+    "source": "ex_foreach_loops.do",
+    "variable": "avg_score",
+    "include_labels": true,
+    "follow_parents": true,
+    "lines": [
+      8,
+      11,
+      12,
+      16,
+      17,
+      29
+    ]
+  },
+  {
+    "source": "ex_multivar.do",
+    "variable": "total",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      3,
+      9,
+      10,
+      11,
+      14,
+      15,
+      18,
+      19,
+      23,
+      24,
+      25,
+      26
+    ]
+  },
+  {
+    "source": "ex_multivar.do",
+    "variable": "circ",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      30,
+      31
+    ]
+  },
+  {
+    "source": "ex_multivar.do",
+    "variable": "simple",
+    "include_labels": false,
+    "follow_parents": true,
+    "lines": [
+      39
+    ]
+  }
+]
