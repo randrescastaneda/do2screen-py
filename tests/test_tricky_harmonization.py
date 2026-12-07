@@ -1,201 +1,23 @@
-"""Adversarial differential tests against the tricky_harmonization answer key.
-
-Runs do2screen-py over ``tests/fixtures/tricky_harmonization.do``, then diffs
-the output against every expectation encoded here.
-
-AGENTS.md section 3.1 (no dropped lines) and section 5.1 (differential testing)
-are the primary invariants exercised.  Every non-blank, non-comment line in
-the fixture must be either attributed to a variable or recorded in an
-unresolved block.
-
-The tests intentionally assert what the answer key says.  Failures mark places
-where the parser or mock registry must improve.  Cases that require new mock
-registry entries (known gaps) are marked ``xfail`` with a reason so they serve
-as regression guards once fixed.
-
-Companion answer key doc: tests/fixtures/tricky_harmonization_expected.yaml
-"""
+"""Check the public single-file trace against the long do-file's answer key."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+import yaml
 
-from do2screen.models import TraceResult
+from do2screen import TraceResult, trace
 from do2screen.parser import Parser
 from do2screen.registry import RegistryAdapter
-from do2screen.trace import build_result
 from tests.invariant import assert_no_dropped_lines
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 FIXTURE_DO = FIXTURE_DIR / "tricky_harmonization.do"
 
-# ===========================================================================
-# Answer key — direct Python encoding of tricky_harmonization_expected.yaml
-#
-# Classification vocabulary matches TraceResult's Kind literal plus the YAML
-# naming convention: create, modify, drop, label, reference, rename, unresolved.
-# ===========================================================================
-
-VARIABLES: dict[str, dict] = {
-    "educ": {
-        "create": [24],
-        "ancestors": ["p301a"],
-        "note": "Exactly one line. Any other line in result is a word boundary defect.",
-    },
-    "educat7": {
-        "create": [28],
-        "modify": [38, 39, 40, 147],
-        "label": [66],
-        "reference": [76, 79, 125, 148, 156, 178, 179, 181, 226],
-        "unresolved_lines": [190, 191],
-        "must_not_include": [49, 51, 52, 55, 68],
-        "ancestors": ["p301a", "p301b"],
-    },
-    "educat4": {
-        "create": [26, 75],
-        "modify": [78],
-        "reference": [180, 226],
-        "ancestors": ["educat7", "age"],
-        "must_not_include": [67],
-    },
-    "urban": {
-        "create": [53],
-        "modify": [58],
-        "label": [160],
-        "reference": [178, 179, 181, 226],
-        "unresolved_lines": [190],
-        "ancestors": ["strata"],
-    },
-    "final_educ": {
-        "create": [125],
-        "modify": [127, 129],
-        "rename": [126, 128],
-        "reference": [226],
-        "ancestors": ["educat7", "p301a", "p301b"],
-    },
-    "income_total": {
-        "create": [137],
-        "modify": [138, 139],
-        "reference": [155],
-        "ancestors": ["wage_monthly", "transfers"],
-    },
-    "hhsize": {
-        "create": [88],
-        "modify": [93],
-        "ancestors": [],
-    },
-    "head": {
-        "create": [90],
-        "modify": [92],
-        "ancestors": ["relationharm"],
-    },
-    "male": {
-        "create": [200],
-        "modify": [203],
-        "reference": [190, 226],
-        "ancestors": ["sex"],
-    },
-    "age_group": {
-        "create": [206],
-        "modify": [206],
-        "ancestors": ["age"],
-    },
-    "educat_lev4": {
-        "unresolved_blocks": [
-            {"lines": [102, 105], "reason": "macro_or_loop"},
-        ],
-    },
-    "computed_income": {
-        "unresolved_blocks": [
-            {"lines": [116, 117], "reason": "macro_or_loop"},
-        ],
-    },
-    "flag_male": {
-        "unresolved_blocks": [
-            {"lines": [107, 110], "reason": "macro_or_loop"},
-        ],
-    },
-    "quintile_1": {
-        "unresolved_blocks": [
-            {"lines": [112, 114], "reason": "macro_or_loop"},
-        ],
-    },
-    "_merge": {
-        "create": [168],
-        "reference": [169],
-        "drop": [170],
-    },
-    "wage_daily": {
-        "create": [51],
-        "ancestors": ["wage_hourly", "wage_monthly", "hours_week"],
-    },
-    "source_note": {
-        "create": [68],
-        "ancestors": [],
-    },
-}
-
-# The adversarial YAML key intentionally includes behavior that cannot be
-# exercised by this repository's vocabulary-only mock. The real upstream
-# registry conformance tests cover those command entries; these strict xfails
-# keep each unsupported expectation visible without adding local vocabulary.
-UNSUPPORTED_LIFECYCLE_CASES = {
-    ("educat7", "modify"): "recode is absent from the vocabulary-only mock",
-    ("final_educ", "create"): "rename projection is outside the legacy slice contract",
-    ("final_educ", "modify"): "rename projection is outside the legacy slice contract",
-    ("final_educ", "rename"): "rename projection is outside the legacy slice contract",
-    ("head", "create"): "quietly/capture prefixes are absent from the mock",
-    ("head", "modify"): "quietly/capture prefixes are absent from the mock",
-    ("_merge", "create"): "merge is absent from the vocabulary-only mock",
-}
-
-UNSUPPORTED_REFERENCE_CASES = {
-    ("educat7", 76): "if qualifier references are excluded by the grammar contract",
-    ("educat7", 79): "if qualifier references are excluded by the grammar contract",
-    ("educat7", 148): "recode is absent from the vocabulary-only mock",
-    ("educat7", 156): "egen is absent from the vocabulary-only mock",
-    ("educat7", 178): "regress has an unsupported none effect",
-    ("educat7", 179): "summarize has an unsupported none effect",
-    ("educat7", 181): "tabulate has an unsupported none effect",
-    ("educat7", 226): "keep is absent from the vocabulary-only mock",
-    ("educat4", 180): "summarize has an unsupported none effect",
-    ("educat4", 226): "keep is absent from the vocabulary-only mock",
-    ("urban", 178): "regress has an unsupported none effect",
-    ("urban", 179): "summarize has an unsupported none effect",
-    ("urban", 181): "tabulate has an unsupported none effect",
-    ("urban", 226): "keep is absent from the vocabulary-only mock",
-    ("final_educ", 226): "keep is absent from the vocabulary-only mock",
-    ("income_total", 155): "reference in a later unsupported command",
-    ("male", 190): "unknown user ado is intentionally unresolved",
-    ("male", 226): "keep is absent from the vocabulary-only mock",
-}
-
-SUPPORTED_REFERENCE_LINES = {
-    "educat7": [125],
-    "income_total": [138, 139],
-    "educat4": [],
-    "urban": [],
-    "final_educ": [129],
-    "male": [],
-    "_merge": [169],
-}
-
-UNSUPPORTED_ANCESTOR_CASES = {
-    "educat7": "expected parents come from unsupported commands or qualifiers",
-    "educat4": "expected parents come from unsupported commands or qualifiers",
-    "urban": "expected parent comes from an if qualifier excluded by grammar",
-    "final_educ": "rename projection is a documented legacy behavior boundary",
-    "head": "prefix commands are absent from the vocabulary-only mock",
-    "age_group": "expected parent comes from an if qualifier excluded by grammar",
-}
-
-TOTAL_LINES = 228
-
-# ===========================================================================
-# Fixtures and helpers
-# ===========================================================================
+ANSWER_KEY = yaml.safe_load((FIXTURE_DIR / "tricky_harmonization_expected.yaml").read_text())
+VARIABLES = ANSWER_KEY["variables"]
+TOTAL_LINES = ANSWER_KEY["total_lines"]
 
 
 @pytest.fixture(scope="module")
@@ -212,10 +34,9 @@ def _trace_variable(
     follow_parents: bool = True,
 ) -> TraceResult:
     """Trace a variable through the fixture using the installed registry."""
-    registry = RegistryAdapter()
-    parser = Parser(registry, include_labels=include_labels)
-    graph = parser.parse_graph(str(fixture_path))
-    return build_result(graph, variable, follow_parents=follow_parents)
+    return trace(
+        fixture_path, variable, include_labels=include_labels, follow_parents=follow_parents
+    )
 
 
 def _trace_graph(fixture_path: Path):
@@ -250,51 +71,13 @@ _KIND_MAP = {
     "modify": "modified",
     "drop": "dropped",
     "label": "labelled",
-    "rename": "created",   # rename produces "created" for the new name
 }
 
-
-def _strict_xfail(reason: str):
-    return pytest.mark.xfail(strict=True, reason=reason)
-
-
 LIFECYCLE_CASES = [
-    pytest.param(
-        variable,
-        _KIND_MAP[yaml_key],
-        yaml_key,
-        marks=_strict_xfail(UNSUPPORTED_LIFECYCLE_CASES[(variable, yaml_key)])
-        if (variable, yaml_key) in UNSUPPORTED_LIFECYCLE_CASES
-        else (),
-        id=f"{variable}:{yaml_key}",
-    )
+    pytest.param(variable, kind, key, id=f"{variable}:{key}")
     for variable, entry in VARIABLES.items()
-    for yaml_key in ("create", "modify", "drop", "label", "rename")
-    if yaml_key in entry and entry[yaml_key]
+    for key, kind in _KIND_MAP.items() if key in entry
 ]
-
-
-REFERENCE_CASES = [
-    pytest.param(
-        variable,
-        line,
-        reason,
-        marks=_strict_xfail(reason),
-        id=f"{variable}:{line}",
-    )
-    for (variable, line), reason in UNSUPPORTED_REFERENCE_CASES.items()
-]
-
-
-ANCESTOR_CASES = [
-    pytest.param(variable, reason, marks=_strict_xfail(reason), id=variable)
-    for variable, reason in UNSUPPORTED_ANCESTOR_CASES.items()
-]
-
-SUPPORTED_ANCESTOR_VARIABLES = [
-    variable for variable in VARIABLES if variable not in UNSUPPORTED_ANCESTOR_CASES
-]
-
 
 # ===========================================================================
 # No-dropped-lines invariant
@@ -314,12 +97,7 @@ class TestDroppedLinesInvariant:
 
 
 class TestPerVariable:
-    """Diff the parser output against every variable in the answer key.
-
-    Exact cases that require vocabulary absent from the local test adapter, or
-    semantics outside the documented scalar-effect grammar, are strict xfails.
-    The no-dropped-lines and supported-shape assertions remain hard failures.
-    """
+    """Check confirmed inputs and require uncertainty to carry source evidence."""
 
     @pytest.fixture(autouse=True)
     def _setup(self, fixture_path):
@@ -354,12 +132,12 @@ class TestPerVariable:
 
     @pytest.mark.parametrize(
         "variable",
-        [var for var, e in VARIABLES.items() if e.get("reference")],
+        [var for var, e in VARIABLES.items() if "reference" in e],
         ids=lambda x: x if isinstance(x, str) else None,
     )
     def test_reference_lines(self, variable):
         entry = VARIABLES[variable]
-        expected = SUPPORTED_REFERENCE_LINES.get(variable, sorted(entry["reference"]))
+        expected = entry["reference"]
         result = _trace_variable(self.fixture_path, variable)
         actual = _lines_of_kind(result, variable, "referenced")
         assert actual == expected, (
@@ -368,37 +146,52 @@ class TestPerVariable:
             f"  Got:      {actual}"
         )
 
-    @pytest.mark.parametrize(
-        "variable,line,reason",
-        REFERENCE_CASES,
-    )
-    def test_unsupported_reference_case_is_explicit(self, variable, line, reason):
-        result = _trace_variable(self.fixture_path, variable)
-        actual = _lines_of_kind(result, variable, "referenced")
-        assert line in actual, reason
-
-    # -- Ancestor checks via parametrize ---------------------------------
-
-    @pytest.mark.parametrize("variable,reason", ANCESTOR_CASES)
-    def test_unsupported_ancestor_case_is_explicit(self, variable, reason):
-        entry = VARIABLES[variable]
-        if "ancestors" not in entry:
-            pytest.skip("no ancestors specified in answer key")
-        expected = entry["ancestors"]
-        result = _trace_variable(self.fixture_path, variable)
-        assert result.ancestors == expected, (
-            f"{variable}: ancestors mismatch.\n"
-            f"  Expected: {expected}\n"
-            f"  Got:      {result.ancestors}"
-        )
-
-    @pytest.mark.parametrize("variable", SUPPORTED_ANCESTOR_VARIABLES)
+    @pytest.mark.parametrize("variable", [v for v, e in VARIABLES.items() if "ancestors" in e])
     def test_ancestors(self, variable):
-        entry = VARIABLES[variable]
-        if "ancestors" not in entry:
-            pytest.skip("no ancestors specified in answer key")
         result = _trace_variable(self.fixture_path, variable)
-        assert result.ancestors == entry["ancestors"]
+        assert result.ancestors == VARIABLES[variable]["ancestors"]
+
+    @pytest.mark.parametrize(
+        "variable", [v for v, e in VARIABLES.items() if "reference_ranges" in e]
+    )
+    def test_continued_reference_spans(self, variable):
+        result = _trace_variable(self.fixture_path, variable)
+        spans = {
+            (a.range.start_line, a.range.end_line)
+            for a in result.attributed_ranges if a.variable == variable and a.kind == "referenced"
+        }
+        for first, last in VARIABLES[variable]["reference_ranges"]:
+            assert (first, last) in spans
+
+    @pytest.mark.parametrize(
+        "variable", [v for v, e in VARIABLES.items() if "derivation_includes" in e]
+    )
+    def test_rename_chain_step_order(self, variable):
+        result = _trace_variable(self.fixture_path, variable, include_labels=False)
+        steps = [s.range.start_line for s in result.provenance_chunk.statements]
+        assert steps == VARIABLES[variable]["derivation_includes"]
+        assert set(steps).isdisjoint(VARIABLES[variable]["derivation_excludes"])
+
+    @pytest.mark.parametrize(
+        "variable,lines,reason",
+        [
+            (v, e[key], reason)
+            for v, e in VARIABLES.items()
+            for key, reason in (
+                ("unsupported_reads", "unsupported_effect"),
+                ("unresolved", "unknown_command"),
+                ("unresolved_lines", None),
+            )
+            if e.get(key)
+        ],
+    )
+    def test_unresolved_statement_evidence(self, variable, lines, reason):
+        result = _trace_variable(self.fixture_path, variable)
+        unresolved = {
+            line for block in result.unresolved_blocks if reason is None or block.reason == reason
+            for line in range(block.range.start_line, block.range.end_line + 1)
+        }
+        assert set(lines) <= unresolved
 
     # -- must_not_include via parametrize ---------------------------------
 
@@ -620,7 +413,7 @@ class TestSubstringIsolation:
 
 
 class TestHappyPath:
-    """Verify parser output for features that the mock registry supports."""
+    """Verify source attribution through the public tracing function."""
 
     @pytest.fixture(autouse=True)
     def _load(self, fixture_path):
@@ -636,10 +429,11 @@ class TestHappyPath:
         created = _lines_of_kind(result, "educat7", "created")
         modified = _lines_of_kind(result, "educat7", "modified")
         assert created == [28]
-        assert modified == [38, 39, 40]
+        assert modified == [38, 39, 40, 147]
 
     def test_educat7_label_excluded_from_lifecycle_by_default(self):
-        result = _trace_variable(self.fixture_path, "educat7")
+        result = _trace_variable(self.fixture_path, "educat7", include_labels=False)
+        assert all(r.start_line != 66 for r in result.ranges)
         labelled = _lines_of_kind(result, "educat7", "labelled")
         assert 66 in labelled
 
@@ -722,7 +516,7 @@ class TestHappyPath:
     def test_final_educ_rename_chain(self):
         """rename chain: gen tmp_educ (125) -> rename -> replace -> rename -> replace."""
         result = _trace_variable(self.fixture_path, "final_educ")
-        assert result.ancestors == ["educ_stage1", "tmp_educ", "educat7"]
+        assert result.ancestors == ["educ_stage1", "tmp_educ", "educat7", "p301a", "p301b"]
 
     def test_incomes_no_self_ancestors(self):
         """income_total must not be listed as its own ancestor."""

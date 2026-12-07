@@ -1,11 +1,4 @@
-"""Snapshot-based differential tests.
-
-Compare do2screen-py output against committed golden ``r(lines)`` snapshots.
-These snapshots encode the reference line sets for the ported fixtures. They
-run in CI without a Stata binary. Snapshots were hand-verified against the
-port's expected behaviour (no Stata binary was available at capture time); see
-``tests/fixtures/stata_golden/README.md`` for provenance.
-"""
+"""Check target ranges and ancestor names on reconstructed examples."""
 
 from __future__ import annotations
 

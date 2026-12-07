@@ -1,103 +1,107 @@
-"""Optional live differential tests against a Stata binary.
-
-Requires ``DO2SCREEN_STATA_BIN`` to point at a Stata binary (for example
-``/Applications/Stata/StataMP.app/Contents/MacOS/stata-mp`` or ``stata`` on
-PATH). Without it these tests skip with a clear reason; every other test in the
-suite still runs.
-
-The optional runner is tracked as plan verification row V12. It remains
-non-blocking: without a Stata executable these tests skip, and this repository
-does not ship the do2screen (Stata) ``variables()`` driver that would export
-``r(lines)``. A Stata-capable validation environment may replace the placeholder
-driver and run the corpus comparison separately (AGENTS.md section 5.1).
-"""
+"""Compare the public variable report with the original do2screen (Stata) results."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
 
-STATA_BIN = os.environ.get("DO2SCREEN_STATA_BIN")
+from do2screen import trace
 
-needs_stata = pytest.mark.skipif(
-    STATA_BIN is None or not shutil.which(STATA_BIN),
-    reason="DO2SCREEN_STATA_BIN not set: live Stata differential is opt-in",
-)
-
-GOLDEN_DIR = Path(__file__).parent.parent / "fixtures" / "stata_golden"
-
-CASES = [
-    ("golden_income.do", "income"),
-    ("golden_income.do", "wages"),
-    ("golden_rename_label.do", "hhsize"),
-]
+CORPUS = Path(__file__).resolve().parents[1] / "fixtures" / "stata_reference"
+CASES = json.loads((CORPUS / "reference.json").read_text(encoding="utf-8"))
 
 
-def _driver_for(fixture_abs: str, variable: str) -> str:
-    """Build the current placeholder driver for one fixture.
+def _case_name(case):
+    suffix = "-labels" if case["include_labels"] else ""
+    if not case["follow_parents"]:
+        suffix += "-direct"
+    return case["variable"] + suffix
 
-    The package keeps this hook opt-in because the reference driver belongs to
-    do2screen (Stata), not to do2screen-py.
-    """
-    # Built with plain string formatting (no nested f-strings) so the module is
-    # a valid SyntaxError-free module on Python 3.10/3.11 as well as 3.12+.
-    return (
-        "version 13\n"
-        f'* differential driver for {variable}\n'
-        f'do "{fixture_abs}"\n'
-        '* Optional reference driver unavailable in do2screen-py.\n'
-        '* Run the corpus comparison in a Stata-capable validation environment.\n'
+
+@pytest.mark.parametrize("case", CASES, ids=_case_name)
+def test_report_matches_stata(case):
+    result = trace(
+        CORPUS / case["source"],
+        case["variable"],
+        follow_parents=case["follow_parents"],
+        include_labels=case["include_labels"],
     )
+    chunk = result.provenance_chunk
+    assert chunk is not None
+    lines = {
+        number
+        for step in chunk.statements
+        for number in range(step.range.start_line, step.range.end_line + 1)
+    }
+    expected = set(case["lines"])
+    if lines == expected:
+        return
 
-
-def _line_numbers_from(raw: str) -> list[int]:
-    parts = raw.replace(",", " ").split()
-    return [int(p) for p in parts if p.strip().lstrip("-").isdigit()]
-
-
-@needs_stata
-@pytest.mark.xfail(
-    reason="optional do2screen (Stata) reference driver is external (plan V12)",
-    strict=False,
-)
-def test_live_differential(tmp_path):
-    for fixture, variable in CASES:
-        source = GOLDEN_DIR / fixture
-        content = source.read_text(encoding="utf-8")
-        from tests.conftest import trace_text
-
-        expected, _ = trace_text(tmp_path, content, variable)
-        expected_lines = sorted(r.start_line for r in expected.ranges)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            out_file = Path(tmp) / "out.txt"
-            driver = tmp_path / f"driver_{variable}.do"
-            driver.write_text(
-                _driver_for(str(source.resolve()), variable), encoding="utf-8"
-            )
-            result = subprocess.run(
-                [STATA_BIN, "-b", "-e", str(driver)],
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-            if out_file.exists():
-                actual_lines = _line_numbers_from(
-                    out_file.read_text(encoding="utf-8")
-                )
-            else:
-                actual_lines = []
-                pytest.fail(
-                    f"Stata driver produced no r(lines) output: {result.stderr}"
-                )
-
-        assert actual_lines == expected_lines, (
-            f"{fixture} {variable}: Stata lines {actual_lines} "
-            f"!= python lines {expected_lines}"
+    # Accept only the exact documented discrepancies as expected failures.
+    # A new line appearing or disappearing on any case must still fail CI.
+    if case["variable"] == "avg_score" and lines == expected - {11, 12}:
+        assert any(
+            b.reason == "macro_or_loop" and b.range.start_line <= 11 <= 12 <= b.range.end_line
+            for b in result.unresolved_blocks
         )
+        pytest.xfail("Stata selects loop lines 11–12; Python reports their unknown effects")
+    if case["variable"] == "total" and lines == expected - {3}:
+        source = (CORPUS / case["source"]).read_text(encoding="utf-8").splitlines()
+        assert source[2].startswith("*")
+        pytest.xfail("Stata selects comment line 3; Python limits the excerpt to statements")
+    if case["variable"] == "longvar" and expected == {2, 4, 6}:
+        physical = {12, 13, 20, 27, 32, 33, 35, 36, 37, 38, 40}
+        assert lines == physical
+        assert [(r.start_line, r.end_line) for r in result.ranges] == [(35, 38), (40, 40)]
+        pytest.xfail("Stata numbers assembled statements; Python preserves physical lines")
+    assert sorted(lines) == case["lines"]
+
+
+def test_live_stata_reference(tmp_path):
+    """Run only the tracer in Stata. Input files are read as text by that tracer."""
+    stata = os.environ.get("DO2SCREEN_STATA_BIN")
+    if not stata:
+        pytest.skip("set DO2SCREEN_STATA_BIN to run the live Stata comparison")
+    binary = shutil.which(stata)
+    assert binary, f"Stata executable unavailable at {stata!r}"
+    driver = ["set more off"]
+    reference = os.environ.get("DO2SCREEN_STATA_REFERENCE")
+    if reference:
+        # Copy the approved reference ado files locally. This avoids quoting
+        # arbitrary system paths inside the generated Stata program.
+        ado = Path(reference)
+        assert (ado / "do2screen.ado").is_file()
+        (tmp_path / "reference").mkdir()
+        for path in ado.glob("*.ado"):
+            shutil.copyfile(path, tmp_path / "reference" / path.name)
+        driver.append('adopath ++ "reference"')
+    driver.append("which do2screen")
+    for n, case in enumerate(CASES):
+        source = case["source"]
+        shutil.copyfile(CORPUS / source, tmp_path / source)
+        options = [f"variables({case['variable']})"]
+        if case["include_labels"]:
+            options.append("labels")
+        if not case["follow_parents"]:
+            options.append("noprevious")
+        driver.extend([
+            "capture frame drop _fr_do2screen",
+            f'do2screen using "{source}", {" ".join(options)}',
+            "frame _fr_do2screen: quietly levelsof line, local(selected)",
+            f'file open answer using "case{n}.txt", write text replace',
+            'file write answer "`selected\'" _n',
+            "file close answer",
+        ])
+    (tmp_path / "compare.do").write_text("\n".join(driver) + "\n", encoding="utf-8")
+    subprocess.run([binary, "-b", "do", "compare.do"], cwd=tmp_path, check=True, timeout=240)
+    for n, case in enumerate(CASES):
+        answer = tmp_path / f"case{n}.txt"
+        assert answer.exists(), (
+            f"reference failed for {_case_name(case)}; see {tmp_path}/compare.log"
+        )
+        assert [int(token) for token in answer.read_text().split()] == case["lines"]

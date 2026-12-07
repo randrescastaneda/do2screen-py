@@ -1,4 +1,4 @@
-* Factor variables and if/in qualifiers are excluded from parents.
+* Underlying variables in formulas and conditions are inputs. Numeric limits are literals.
 gen age = 30
 gen region = 1
 gen wi = 10
