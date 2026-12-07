@@ -539,3 +539,19 @@ def test_project_records_cover_same_line_delimiter_statements(tmp_path):
     )
     chunk = project_trace(files_spec([root]), "x").provenance_chunk
     assert [step.statement_text.strip() for step in chunk.statements] == ["gen x = 1;"]
+
+
+def test_unordered_shared_source_lists_candidate_definitions(tmp_path):
+    first = write_source(tmp_path, "a.do", 'gen x = a\ninclude "lib.do"\n')
+    second = write_source(tmp_path, "b.do", 'gen x = b\ninclude "lib.do"\n')
+    child = write_source(tmp_path, "lib.do", "gen out = x\n")
+    result = project_trace(directory_spec(tmp_path), "out")
+    step, = [
+        step for step in result.provenance_chunk.statements
+        if step.range.source == str(child.resolve())
+    ]
+    evidence, = step.inputs
+    assert evidence.status == "unordered" and evidence.definition is None
+    assert [r.source for r in evidence.candidate_definitions] == [
+        str(first.resolve()), str(second.resolve())
+    ]

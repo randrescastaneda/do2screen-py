@@ -13,7 +13,7 @@ import errno
 import json
 import os
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from do2screen.ingest import IngestionSpec
 from do2screen.models import (
@@ -139,8 +139,11 @@ class DataState:
     mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
 
     def snapshot(self) -> DataState:
-        return DataState(self.active.copy(), self.boundary,
-                         {name: locations.copy() for name, locations in self.mentions.items()})
+        return DataState(
+            self.active.copy(),
+            self.boundary,
+            {name: locations.copy() for name, locations in self.mentions.items()},
+        )
 
 
 @dataclass(frozen=True)
@@ -164,9 +167,7 @@ class _LineageState:
     unbound_references: list[tuple[SourceOccurrence, RangeAttribution]] = field(
         default_factory=list
     )
-    cross_root_candidates: dict[tuple[int, str], list[str]] = field(
-        default_factory=dict
-    )
+    cross_root_candidates: dict[tuple[int, str], list[str]] = field(default_factory=dict)
     unordered_cross_file_references: list[
         tuple[SourceOccurrence, RangeAttribution]
     ] = field(default_factory=list)
@@ -524,7 +525,9 @@ def _record_include_terminal(
 
 
 def legacy_derivation(
-    graph: ParsedGraph, variable: str, follow_parents: bool,
+    graph: ParsedGraph,
+    variable: str,
+    follow_parents: bool,
 ) -> tuple[list[str], list[ProvenanceEvent], TraceSettings, list[UnresolvedMention]]:
     """Use the same time-bound links while preserving single-file include traversal."""
     project = ProjectGraph(root_path=graph.root_path, mode="legacy", ordered=True)
@@ -625,7 +628,9 @@ def _build_lineage(
                     saved.pop()
             elif action == "keep_listed":
                 retained = set(event.parent_variables)
-                dataset.mentions = {key: value for key, value in dataset.mentions.items() if key in retained}
+                dataset.mentions = {
+                    key: value for key, value in dataset.mentions.items() if key in retained
+                }
                 dataset.active = {
                     name: value for name, value in dataset.active.items() if name in retained
                 }
@@ -704,16 +709,15 @@ def _apply_event(
     for reference in references:
         name = reference.variable
         unbound = name not in dataset.active and name in state.known_variables
-        unordered = unbound and bool(
-            state.cross_root_candidates.get((occurrence.root_order, name))
-        )
+        unordered = unbound and bool(state.cross_root_candidates.get((occurrence.root_order, name)))
         if unordered:
             state.unordered_cross_file_references.append((occurrence, reference))
         if unbound and dataset.boundary is None:
             state.unbound_references.append((occurrence, reference))
         for role in event.input_roles.get(name, ["formula"]):
-            links.append(_input_link(project, dataset, name, role,
-                                     unbound=unbound, unordered=unordered))
+            links.append(
+                _input_link(project, dataset, name, role, unbound=unbound, unordered=unordered)
+            )
 
     for target in event.attributions:
         kind, name = target.kind, target.variable
@@ -723,8 +727,10 @@ def _apply_event(
         state.lifecycle_event_ids_by_variable.setdefault(name, []).append(event_id)
         previous = dataset.active.get(name)
         inputs = list(links)
-        if kind == "modified" and event.reads_previous_value and not any(
-            link.input.variable == name for link in inputs
+        if (
+            kind == "modified"
+            and event.reads_previous_value
+            and not any(link.input.variable == name for link in inputs)
         ):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
@@ -732,8 +738,11 @@ def _apply_event(
         node = previous.context if previous else None
         if kind == "created" or (kind == "modified" and node is None):
             node = DefinitionNode(
-                node_id=len(state.nodes), variable=name, source=occurrence.source,
-                occurrence_sequence=occurrence.sequence, root_order=occurrence.root_order,
+                node_id=len(state.nodes),
+                variable=name,
+                source=occurrence.source,
+                occurrence_sequence=occurrence.sequence,
+                root_order=occurrence.root_order,
                 first_creation_line=target.range.start_line if kind == "created" else None,
             )
             state.nodes.append(node)
@@ -934,8 +943,7 @@ def _build_cross_root_candidate_index(
                 {
                     source
                     for source, candidate_root in candidates
-                    if candidate_root != root_order
-                    and source not in current_sources
+                    if candidate_root != root_order and source not in current_sources
                 }
             )
             if sources:
@@ -979,7 +987,9 @@ def _select_derivation(
 
 
 def _project_provenance_events(
-    project: ProjectGraph, state: _LineageState, selected: dict[int, set[str]],
+    project: ProjectGraph,
+    state: _LineageState,
+    selected: dict[int, set[str]],
 ) -> list[ProvenanceEvent]:
     """Collect just the effects and input evidence reached by the backward walk."""
     events: list[tuple[int, ProvenanceEvent]] = []
@@ -992,7 +1002,8 @@ def _project_provenance_events(
                 ProvenanceEvent(
                     range=execution.event.range,
                     attributions=tuple(
-                        item for item in execution.event.attributions
+                        item
+                        for item in execution.event.attributions
                         if item.variable in selected[event_id] and item.kind != "referenced"
                     ),
                     inputs=tuple(
@@ -1017,17 +1028,55 @@ def _project_provenance_events(
                 item[0],
             )
         )
-        deduplicated: list[tuple[int, ProvenanceEvent]] = []
-        seen_physical_events: set[tuple[str, int]] = set()
+        physical: dict[tuple[str, int], list[ProvenanceEvent]] = {}
         for event_id, event in events:
             execution = project.execution_events[event_id]
-            identity = (execution.occurrence.source, execution.event_index)
-            if identity in seen_physical_events:
-                continue
-            seen_physical_events.add(identity)
-            deduplicated.append((event_id, event))
-        events = deduplicated
+            key = (execution.occurrence.source, execution.event_index)
+            physical.setdefault(key, []).append(event)
+        return [_directory_evidence(visits) for visits in physical.values()]
     return [event for _, event in events]
+
+
+def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
+    """Report all possible origins when different roots visit the same statement."""
+    if len(visits) == 1:
+        return visits[0]
+    effects = {}
+    uses: dict[tuple[str, str], list[StatementInput]] = {}
+    for visit in visits:
+        for effect in visit.attributions:
+            effects[effect.variable, effect.kind] = effect
+        for evidence in visit.inputs or ():
+            uses.setdefault((evidence.variable, evidence.role), []).append(evidence)
+    merged = []
+    for alternatives in uses.values():
+        first = alternatives[0]
+        mentions = []
+        origins = []
+        for alternative in alternatives:
+            for mention in alternative.unresolved_mentions:
+                if mention not in mentions:
+                    mentions.append(mention)
+            if alternative.definition is not None and alternative.definition not in origins:
+                origins.append(alternative.definition)
+        if any(
+            item.status != first.status
+            or item.definition != first.definition
+            or item.dataset_boundary != first.dataset_boundary
+            for item in alternatives
+        ):
+            merged.append(
+                StatementInput(
+                    variable=first.variable,
+                    role=first.role,
+                    status="unordered",
+                    candidate_definitions=origins,
+                    unresolved_mentions=mentions,
+                )
+            )
+        else:
+            merged.append(first.model_copy(update={"unresolved_mentions": mentions}))
+    return replace(visits[0], attributions=tuple(effects.values()), inputs=tuple(merged))
 
 
 def _identities(

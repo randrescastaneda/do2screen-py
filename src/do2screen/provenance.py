@@ -154,14 +154,22 @@ def _inline(text: str) -> str:
 
 def _input_description(evidence: StatementInput) -> str:
     name = _inline(evidence.variable)
-    role = {"formula": "Formula", "condition": "Condition", "group": "Group",
-            "previous_value": "Previous value"}[evidence.role]
+    role = {
+        "formula": "Formula",
+        "condition": "Condition",
+        "group": "Group",
+        "previous_value": "Previous value",
+    }[evidence.role]
     if evidence.definition is not None:
         source = "last confirmed at " + _location(evidence.definition)
         if evidence.definition_occurrence is not None:
             source += f" (occurrence {evidence.definition_occurrence})"
     elif evidence.status == "unordered":
-        source = "definition in another file; file order is unknown"
+        source = "definition depends on unknown file order"
+        if evidence.candidate_definitions:
+            source += ". Possible definitions: " + ", ".join(
+                _location(item) for item in evidence.candidate_definitions
+            )
     elif evidence.status == "unbound":
         source = "no active definition at this step"
     else:
@@ -205,7 +213,9 @@ def render_markdown(result: TraceResult) -> str:
         )
     if chunk.target_unresolved_mentions:
         places = ", ".join(_mention_location(item) for item in chunk.target_unresolved_mentions)
-        lines.extend(["", f"Unresolved code explicitly names {_inline(chunk.variable)} at {places}."])
+        lines.extend(
+            ["", f"Unresolved code explicitly names {_inline(chunk.variable)} at {places}."]
+        )
     lines.extend(["", "## Derivation steps", ""])
     if not chunk.statements:
         lines.append("No confirmed statement was found for this variable.")
