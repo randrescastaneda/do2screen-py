@@ -7,7 +7,7 @@
 
 The legacy single-file API and CLI can run without the optional registry, but
 commands then remain unresolved. Project tracing requires an installed,
-conformant `stata-registry>=0.4.0` source-driver capability.
+`stata-registry>=0.5.0` with command roles and source-file support.
 
 ## Install from PyPI
 
@@ -32,14 +32,13 @@ pip install -e ".[docs]"                # mkdocs-material + mkdocstrings
 ```
 
 !!! note "About `stata-registry`"
-    Until `stata-registry` is published on PyPI, install it separately with
-    `python -m pip install "stata-registry @
-    git+https://github.com/randrescastaneda/stata-command-registry.git@main"`.
-    The base install remains usable without the
-    registry; commands that cannot be resolved are classified as `unknown_command`
-    unresolved blocks rather than being dropped. Project APIs require a
-    conformant `stata-registry>=0.4.0` source-driver capability and fail
-    explicitly when it is unavailable.
+    Install the tested command dictionary for variable tracing and for the full test suite.
+
+    ```sh
+    python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@16a5d6605d8319b492f5d9bb72f108cbef9876cd"
+    ```
+
+    If command roles are unavailable, single-file tracing records unresolved commands and project tracing reports the missing capability.
 
 ## CLI Quickstart
 

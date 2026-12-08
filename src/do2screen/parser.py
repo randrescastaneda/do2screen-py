@@ -40,6 +40,11 @@ class ParsedEvent:
     effect: str | None = None
     parent_variables: list[str] = field(default_factory=list)
     include_source: str | None = None
+    input_roles: dict[str, list[str]] = field(default_factory=dict)
+    statement_text: str | None = None
+    dataset_action: str | None = None
+    mentioned_names: tuple[str, ...] = ()
+    reads_previous_value: bool = True
 
 
 @dataclass
@@ -74,6 +79,7 @@ class ParsedGraph:
     attributed_lines: set[int] = field(default_factory=set)
     unresolved_lines: set[int] = field(default_factory=set)
     block_comment_unterminated: bool = False
+    registry_version: str = "unknown"
     include_labels: bool = False
 
 
@@ -96,7 +102,11 @@ class Parser:
         """Parse a root source and its legacy depth-first include graph."""
         self._active_paths = set()
         root = str(root_path)
-        graph = ParsedGraph(root_path=root, include_labels=self.include_labels)
+        graph = ParsedGraph(
+            root_path=root,
+            include_labels=self.include_labels,
+            registry_version=self.registry.version(),
+        )
         self._parse_file_into(root, graph, traversal_index=0)
         graph.attributions = _flatten(graph.files, "attributions")
         graph.executable_lines = _flatten(graph.files, "executable_lines")
@@ -177,6 +187,14 @@ class Parser:
                 end_line=end,
                 reason=reason,
                 context=context,
+                mentioned_names=tuple(
+                    dict.fromkeys(
+                        name
+                        for statement in statements
+                        if start <= statement.start_line <= end
+                        for name in grammar.literal_mentions(statement.code)
+                    )
+                ),
             )
 
         include_targets: list[tuple[Statement, str, ParsedEvent]] = []
@@ -331,17 +349,19 @@ class Parser:
                 parsed,
                 statement,
                 "unknown_command",
-                {"registry": "unavailable"},
+                {"registry": "unavailable", "registry_error": self.registry.describe_issue()},
             )
             return
         try:
-            command_token, rest = self._split_command(statement.code)
+            command_token, rest, groups = self._split_command(statement.code)
             if command_token is None:
                 self._record_unresolved(
                     parsed,
                     statement,
-                    "unsupported_syntax",
-                    {"reason": "no_command_token"},
+                    "macro_or_loop"
+                    if self._contains_macro(statement.code)
+                    else "unsupported_syntax",
+                    {"reason": "unresolved_command_or_prefix"},
                 )
                 return
             canonical = self.registry.canonical_command(command_token)
@@ -380,6 +400,7 @@ class Parser:
 
         try:
             effect = self.registry.variable_effect(canonical)
+            role = self.registry.command_role(canonical)
         except RegistryIncompatibilityError as exc:
             self._record_unresolved(
                 parsed,
@@ -389,6 +410,16 @@ class Parser:
             )
             return
 
+        action = _dataset_action(role, rest)
+        if action is not None:
+            self._record_unresolved(
+                parsed,
+                statement,
+                "no_variable_attribution" if role == "drop_listed" else "unsupported_effect",
+                {"command": canonical, "effect": effect},
+                dataset_action=action,
+            )
+            return
         shape = grammar.analyze(rest)
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
@@ -399,7 +430,7 @@ class Parser:
             )
             return
         if effect in _UNSUPPORTED_EFFECTS and not (
-            effect == "restructures" and shape.kind == "restructure"
+            effect == "restructures" and role == "merge" and shape.kind == "restructure"
         ):
             self._record_unresolved(
                 parsed,
@@ -409,7 +440,7 @@ class Parser:
             )
             return
 
-        dispositions = self._apply_effect(effect, shape)
+        dispositions = self._apply_effect(effect, shape, role)
         if dispositions is None:
             self._record_unresolved(
                 parsed,
@@ -419,7 +450,17 @@ class Parser:
             )
             return
         targets, sources = dispositions
-        if not targets and not sources:
+        input_roles: dict[str, list[str]] = {}
+        for input_role, names in (
+            ("formula", sources),
+            ("condition", shape.qualifier_sources),
+            ("group", groups + shape.group_sources),
+        ):
+            for name in names:
+                roles = input_roles.setdefault(name, [])
+                if input_role not in roles:
+                    roles.append(input_role)
+        if not targets and not input_roles:
             self._record_unresolved(
                 parsed,
                 statement,
@@ -431,7 +472,16 @@ class Parser:
             parsed,
             statement,
             targets,
-            sources,
+            input_roles,
+            dataset_action=(
+                "keep_listed"
+                if role == "keep_listed"
+                and shape.targets
+                and shape.literal_varlist
+                and not shape.restricted
+                else None
+            ),
+            reads_previous_value=shape.kind != "assignment" or shape.restricted,
             command=canonical,
             effect=effect,
         )
@@ -440,6 +490,7 @@ class Parser:
         self,
         effect: str,
         shape: grammar.Shape,
+        role: str | None,
     ) -> tuple[list[tuple[str, str]], list[str]] | None:
         """Map a registry effect and a generic grammar shape to records."""
         if effect == "creates":
@@ -449,8 +500,6 @@ class Parser:
                 if self._option_has_effect(shape.option_name, "creates"):
                     return _pairs(shape.targets, "created"), shape.sources
                 return None
-            if shape.kind == "varlist" and len(shape.targets) == 2:
-                return [(shape.targets[1], "created")], [shape.targets[0]]
             return None
         if effect == "modifies":
             if shape.kind == "assignment":
@@ -462,16 +511,21 @@ class Parser:
                     return _pairs(shape.generated_targets, "created"), shape.targets
                 return _pairs(shape.targets, "modified"), []
             if shape.kind == "varlist":
-                return _pairs(shape.targets, "modified"), shape.qualifier_sources
+                return _pairs(shape.targets, "modified"), []
             return None
         if effect == "renames":
             if shape.kind == "varlist" and len(shape.targets) == 2:
                 return [(shape.targets[1], "created")], [shape.targets[0]]
             return None
         if effect == "removes":
-            if shape.kind == "varlist":
-                return _pairs(shape.targets, "dropped"), shape.qualifier_sources
-            return ([], [])
+            if role == "keep_listed" and shape.literal_varlist:
+                return [], shape.targets
+            if role == "drop_listed":
+                if shape.kind == "varlist" and shape.literal_varlist:
+                    return _pairs(shape.targets, "dropped"), []
+                if shape.kind == "none":
+                    return [], []
+            return None
         if effect == "labels":
             if shape.kind == "label" and shape.targets:
                 return [(shape.targets[0], "labelled")], shape.sources
@@ -480,7 +534,7 @@ class Parser:
             return None
         if effect == "restructures":
             if shape.kind == "restructure":
-                return _pairs(shape.targets, "created"), []
+                return _pairs(shape.targets, "created"), shape.sources if shape.targets else []
             return None
         return None
 
@@ -502,8 +556,10 @@ class Parser:
         parsed: ParsedFile,
         statement: Statement,
         targets: list[tuple[str, str]],
-        sources: list[str],
+        input_roles: dict[str, list[str]],
         *,
+        reads_previous_value: bool,
+        dataset_action: str | None,
         command: str,
         effect: str,
     ) -> None:
@@ -527,10 +583,10 @@ class Parser:
             )
             if kind != "labelled" or self.include_labels:
                 parsed.lifecycle.setdefault(variable, []).append(line_range)
-            for source in sources:
+            for source in input_roles:
                 if source not in parsed.parents.setdefault(variable, []):
                     parsed.parents[variable].append(source)
-        for source in sources:
+        for source in input_roles:
             attribution = RangeAttribution(
                 range=line_range,
                 variable=source,
@@ -548,7 +604,11 @@ class Parser:
                 kind="records",
                 command=command,
                 effect=effect,
-                parent_variables=list(sources),
+                parent_variables=list(input_roles),
+                input_roles=input_roles,
+                statement_text=_statement_text(line_range),
+                reads_previous_value=reads_previous_value,
+                dataset_action=dataset_action,
             )
         )
 
@@ -584,7 +644,7 @@ class Parser:
                 in_line_comment = True
                 break
             if text[index : index + 2] == '`"':
-                close = text.find('"\'', index + 2)
+                close = text.find("\"'", index + 2)
                 if close >= 0:
                     return text[index + 2 : close]
                 return text[index + 2 :]
@@ -594,16 +654,15 @@ class Parser:
                     return text[index + 1 : close]
                 return text[index + 1 :]
             index += 1
-        _, rest = self._split_command(statement.code)
+        _, rest, _ = self._split_command(statement.code)
         if rest.strip():
             return rest.strip().split(None, 1)[0].rstrip(",")
         return None
 
-    def _split_command(self, code: str) -> tuple[str | None, str]:
-        """Strip registry-defined prefixes and return command plus remainder."""
+    def _split_command(self, code: str) -> tuple[str | None, str, list[str]]:
+        """Remove registry prefixes while retaining variables that define groups."""
         tokens = grammar.tokenize(code)
-        if not tokens:
-            return None, ""
+        groups: list[str] = []
         index = 0
         while index < len(tokens):
             token = tokens[index].text
@@ -612,22 +671,19 @@ class Parser:
                 continue
             if not self.registry.is_prefix(token):
                 break
-            next_index = index + 1
-            colon_index = next(
-                (
-                    position
-                    for position in range(next_index, len(tokens))
-                    if tokens[position].text == ":"
-                ),
-                None,
-            )
-            index = (
-                colon_index + 1 if colon_index is not None else next_index
-            )
+            index += 1
+            if self.registry.command_role(token) == "group_prefix":
+                colon = next((i for i in range(index, len(tokens)) if tokens[i].text == ":"), None)
+                if colon is None:
+                    return None, "", []
+                grouping_names = grammar.grouping_variables(tokens[index:colon])
+                if grouping_names is None:
+                    return None, "", []
+                groups.extend(grouping_names)
+                index = colon + 1
         if index >= len(tokens):
-            return None, ""
-        command = tokens[index].text
-        return command, code[tokens[index].end :].lstrip()
+            return None, "", []
+        return tokens[index].text, code[tokens[index].end :].lstrip(), groups
 
     def _record_unresolved(
         self,
@@ -635,6 +691,8 @@ class Parser:
         statement: Statement,
         reason: str,
         context: dict[str, str],
+        *,
+        dataset_action: str | None = None,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -646,14 +704,25 @@ class Parser:
             range=line_range,
             reason=reason,  # type: ignore[arg-type]
             context=context,
-            statement=statement.code,
+            statement=_statement_text(line_range),
         )
         parsed.unresolved.append(block)
         parsed.unresolved_lines.update(
             range(statement.start_line, statement.end_line + 1)
         )
         parsed.events.append(
-            ParsedEvent(range=line_range, unresolved=block, kind="unresolved")
+            ParsedEvent(
+                range=line_range,
+                unresolved=block,
+                kind="unresolved",
+                dataset_action=dataset_action,
+                mentioned_names=(
+                    ()
+                    if dataset_action or reason == "unresolved_include" or "include" in context
+                    else grammar.literal_mentions(statement.code)
+                ),
+                statement_text=_statement_text(line_range),
+            )
         )
 
     def _record_range_unresolved(
@@ -665,6 +734,7 @@ class Parser:
         reason: str,
         context: dict[str, str],
         statement: str | None = None,
+        mentioned_names: tuple[str, ...] = (),
     ) -> None:
         line_range = self._line_range(parsed, start_line, end_line)
         block = UnresolvedBlock(
@@ -676,7 +746,12 @@ class Parser:
         parsed.unresolved.append(block)
         parsed.unresolved_lines.update(range(start_line, end_line + 1))
         parsed.events.append(
-            ParsedEvent(range=line_range, unresolved=block, kind="unresolved")
+            ParsedEvent(
+                range=line_range,
+                unresolved=block,
+                kind="unresolved",
+                mentioned_names=mentioned_names,
+            )
         )
 
     def _line_range(
@@ -693,6 +768,8 @@ class Parser:
             comment_start_line=(statement.comment_start_line if statement else None),
             comment_end_line=(statement.comment_end_line if statement else None),
             source_lines=_source_slice(parsed.source_lines, start_line, end_line),
+            start_column=statement.start_column if statement else None,
+            end_column=statement.end_column if statement else None,
         )
 
     @staticmethod
@@ -712,19 +789,29 @@ def _pairs(items: list[str], kind: str) -> list[tuple[str, str]]:
     return [(item, kind) for item in items]
 
 
-def _looks_like_match_spec(tokens: list[Any], colon_index: int) -> bool:
-    """Return whether a colon belongs to a numeric/identifier match token."""
-    if colon_index == 0 or colon_index + 1 >= len(tokens):
-        return False
-    left = tokens[colon_index - 1].text
-    right = tokens[colon_index + 1].text
-    left_is_match_part = grammar.is_numeric(left) or (
-        len(left) == 1 and left.isalpha()
-    )
-    right_is_match_part = grammar.is_numeric(right) or (
-        len(right) == 1 and right.isalpha()
-    )
-    return left_is_match_part and right_is_match_part
+def _dataset_action(role: str | None, rest: str) -> str | None:
+    if role == "drop_listed" and rest.strip() == "_all":
+        return "replace"
+    if role == "replace_data" or (role == "clear_data" and rest.strip() in ("", "all")):
+        return "replace"
+    if role == "preserve_data" and not rest.strip():
+        return "preserve"
+    if role == "restore_data":
+        return {"": "restore", ", not": "discard", ", preserve": "restore_preserve"}.get(
+            rest.replace(",", ", ").strip().replace("  ", " "), "replace"
+        )
+    return None
+
+
+def _statement_text(line_range: LineRange) -> str:
+    lines = line_range.source_lines.copy()
+    if not lines:
+        return ""
+    if line_range.end_column is not None:
+        lines[-1] = lines[-1][: line_range.end_column]
+    if line_range.start_column is not None:
+        lines[0] = lines[0][line_range.start_column - 1 :]
+    return "\n".join(lines)
 
 
 def _statement_overlaps(
@@ -763,18 +850,14 @@ def _range_slice(line_range: LineRange, start_line: int, end_line: int) -> LineR
         start_line=start_line,
         end_line=end_line,
         comment_start_line=(
-            line_range.comment_start_line
-            if start_line == line_range.start_line
-            else None
+            line_range.comment_start_line if start_line == line_range.start_line else None
         ),
         comment_end_line=(
-            line_range.comment_end_line
-            if start_line == line_range.start_line
-            else None
+            line_range.comment_end_line if start_line == line_range.start_line else None
         ),
-        source_lines=line_range.source_lines[
-            offset : offset + end_line - start_line + 1
-        ],
+        start_column=line_range.start_column if start_line == line_range.start_line else None,
+        end_column=line_range.end_column if end_line == line_range.end_line else None,
+        source_lines=line_range.source_lines[offset : offset + end_line - start_line + 1],
     )
 
 
@@ -798,73 +881,38 @@ def _intervals(
 
 
 def _normalize_terminal_records(parsed: ParsedFile) -> None:
-    """Make persisted unresolved records disjoint from attributions.
+    """Give uncertain statements ownership of their physical lines in the inventory.
 
-    Physical ranges have no column coordinates. If two semicolon-separated
-    statements share a line, an attribution owns that physical line and any
-    unresolved statement on the same line is retained only for its remaining
-    physical lines. The result is derived from persisted records, not parser
-    bookkeeping.
+    Events retain the complete, column-qualified statements for tracing. Only
+    the physical-line inventory is clipped when an independent statement on a
+    shared line is uncertain. An include contributes a terminal block during
+    traversal, which can occur later when a project replays this source.
     """
-    attributed: set[int] = set()
-    for attribution in parsed.attributions:
-        if attribution.range.source != parsed.path:
-            continue
-        attributed.update(
-            range(attribution.range.start_line, attribution.range.end_line + 1)
-        )
-    claimed = set(attributed)
-    normalized: list[UnresolvedBlock] = []
-    replacements: dict[int, list[UnresolvedBlock]] = {}
-    for block in parsed.unresolved:
-        if block.range.source != parsed.path:
-            normalized.append(block)
-            replacements[id(block)] = [block]
-            continue
-        pieces: list[UnresolvedBlock] = []
-        for start, end in _intervals(
-            block.range.start_line,
-            block.range.end_line,
-            claimed,
-        ):
-            piece = UnresolvedBlock(
-                range=_range_slice(block.range, start, end),
-                reason=block.reason,
-                context=dict(block.context),
-                statement=block.statement,
-            )
-            pieces.append(piece)
-            normalized.append(piece)
-            claimed.update(range(start, end + 1))
-        replacements[id(block)] = pieces
-    parsed.unresolved = normalized
-    parsed.attributed_lines = attributed
     parsed.unresolved_lines = {
         line
-        for block in normalized
+        for block in parsed.unresolved
         for line in range(block.range.start_line, block.range.end_line + 1)
     }
-    normalized_events: list[ParsedEvent] = []
-    for event in parsed.events:
-        if event.unresolved is None:
-            normalized_events.append(event)
-            continue
-        pieces = replacements.get(id(event.unresolved), [])
-        normalized_events.extend(
-            ParsedEvent(
-                range=piece.range,
-                unresolved=piece,
-                kind=event.kind,
-                command=event.command,
-                effect=event.effect,
-                include_target=event.include_target,
-                attributions=list(event.attributions),
-                parent_variables=list(event.parent_variables),
-                include_source=event.include_source,
-            )
-            for piece in pieces
-        )
-    parsed.events = normalized_events
+    uncertain_lines = parsed.unresolved_lines | {
+        line
+        for statement, _ in parsed.include_calls
+        for line in range(statement.start_line, statement.end_line + 1)
+    }
+    if not uncertain_lines.intersection(parsed.attributed_lines):
+        return
+
+    inventory = []
+    for attribution in parsed.attributions:
+        location = attribution.range
+        for start, end in _intervals(location.start_line, location.end_line, uncertain_lines):
+            if start == location.start_line and end == location.end_line:
+                inventory.append(attribution)
+            else:
+                inventory.append(
+                    attribution.model_copy(update={"range": _range_slice(location, start, end)})
+                )
+    parsed.attributions = inventory
+    parsed.attributed_lines.difference_update(uncertain_lines)
 
 
 def _flatten(files: list[ParsedFile], attribute: str) -> list[Any]:

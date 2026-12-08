@@ -8,12 +8,11 @@ from do2screen.parser import Parser
 from do2screen.registry import RegistryAdapter
 from tests.conftest import write_do
 from tests.invariant import assert_no_dropped_lines
-from tests.mock_registry import MockStataRegistry
 
 
 def parse(tmp_path: Path, text: str, filename: str = "main.do"):
     path = write_do(tmp_path, filename, text)
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     return Parser(registry).parse_graph(str(path)), path
 
 
@@ -67,7 +66,7 @@ def test_label_attribution(tmp_path):
     # Default: label events excluded from lifecycle slices.
     assert "income" not in graph.lifecycle
 
-    parser = Parser(RegistryAdapter(module=MockStataRegistry()), include_labels=True)
+    parser = Parser(RegistryAdapter(), include_labels=True)
     g2 = parser.parse_graph(str(write_do(tmp_path, "incl.do", text)))
     assert g2.lifecycle["income"]
 
@@ -169,7 +168,7 @@ def test_include_missing(tmp_path):
 def test_include_cycle(tmp_path):
     write_do(tmp_path, "a.do", 'include "b.do"\nget = 1\n')
     write_do(tmp_path, "b.do", 'include "a.do"\nget2 = 1\n')
-    registry = RegistryAdapter(module=MockStataRegistry())
+    registry = RegistryAdapter()
     graph = Parser(registry).parse_graph(str(tmp_path / "a.do"))
     assert "unresolved_include" in reasons(graph)
 
@@ -240,7 +239,10 @@ def test_unquoted_include_resolves(tmp_path):
 
 def test_by_prefix_with_one_character_varlist_keeps_command_boundary(tmp_path):
     graph, _ = parse(tmp_path, "by a: g b = 1\n")
-    assert [item.variable for item in graph.attributions] == ["b"]
+    assert [(item.variable, item.kind) for item in graph.attributions] == [
+        ("b", "created"),
+        ("a", "referenced"),
+    ]
     assert graph.lifecycle["b"][0].start_line == 1
 
 
@@ -273,8 +275,8 @@ def test_same_line_semicolon_directive_preserves_quoted_include_tail(tmp_path):
     assert "result" in graph.lifecycle
 
 
-def test_creates_ordered_pair(tmp_path):
-    graph, _ = parse(tmp_path, "clonevar a b\n")
+def test_clone_assignment(tmp_path):
+    graph, _ = parse(tmp_path, "clonevar b = a\n")
     created = [a for a in graph.attributions if a.kind == "created"]
     referenced = [a for a in graph.attributions if a.kind == "referenced"]
     assert [a.variable for a in created] == ["b"]
@@ -312,3 +314,52 @@ def test_macro_block_with_non_macro_predecessor(tmp_path):
     # AND unresolved: the partition stays disjoint (AGENTS.md 3.1).
     assert "plain" not in graph.lifecycle
     assert_no_dropped_lines(write_do(tmp_path, "macro_pre.do", text))
+
+
+def test_two_tokens_do_not_establish_a_clone_assignment(tmp_path):
+    graph, _ = parse(tmp_path, "clonevar a b\n")
+    assert graph.lifecycle == {}
+    assert reasons(graph) == ["unsupported_syntax"]
+
+
+def test_mixed_statements_keep_exact_evidence_and_disjoint_line_coverage(tmp_path):
+    text = "#delimit ;\ngen y = x; mystery y; another y;\n#delimit cr\n"
+    graph, path = parse(tmp_path, text)
+    known = next(event for event in graph.files[0].events if event.kind == "records")
+    assert known.statement_text == "gen y = x;"
+    assert (known.range.start_column, known.range.end_column) == (1, 10)
+    unknown = [block for block in graph.unresolved if block.reason == "unknown_command"]
+    assert [block.statement.strip() for block in unknown] == ["mystery y;", "another y;"]
+    assert not graph.attributions
+    assert_no_dropped_lines(path)
+
+
+def test_multiline_known_statement_sharing_its_final_line(tmp_path):
+    text = "#delimit ;\ngen y = x +\n  z; unknown y;\n#delimit cr\n"
+    graph, path = parse(tmp_path, text)
+    known = next(event for event in graph.files[0].events if event.kind == "records")
+    assert known.statement_text == "gen y = x +\n  z;"
+    assert (known.range.start_line, known.range.end_line, known.range.end_column) == (2, 3, 4)
+    assert all(a.range.start_line == a.range.end_line == 2 for a in graph.attributions)
+    assert_no_dropped_lines(path)
+
+
+def test_conditional_keep_preserves_variable_definitions(tmp_path):
+    graph, _ = parse(tmp_path, "keep if x == 1\n")
+    event = graph.files[0].events[0]
+    assert event.dataset_action is None
+    assert event.input_roles == {"x": ["condition"]}
+
+
+def test_warning_mentions_come_from_masked_statement_tokens(tmp_path):
+    graph, _ = parse(tmp_path, 'mystery taxable "tax" // tax\n')
+    assert graph.files[0].events[0].mentioned_names == ("taxable",)
+
+
+def test_warning_mentions_within_a_macro_block(tmp_path):
+    text = "foreach i in 1 2 {\nreplace out = source`i' // ignored\n}\n"
+    graph, _ = parse(tmp_path, text)
+    block = graph.files[0].events[0]
+    assert block.unresolved.reason == "macro_or_loop"
+    assert "out" in block.mentioned_names
+    assert not {"source", "ignored"} & set(block.mentioned_names)

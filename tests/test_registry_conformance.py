@@ -20,7 +20,7 @@ REGISTRY_SPEC = importlib.util.find_spec("stata_registry")
 
 requires_registry = pytest.mark.skipif(
     REGISTRY_SPEC is None,
-    reason="stata_registry not installed; install the latest upstream main with '.[registry]'",
+    reason="stata_registry not installed; install the registry revision used by CI",
 )
 
 
@@ -29,7 +29,7 @@ def test_registry_installed_and_available():
     adapter = RegistryAdapter()
     assert adapter.available, adapter.describe_issue()
     version = importlib.metadata.version("stata-registry")
-    assert tuple(int(part) for part in version.split(".")[:2]) >= (0, 4)
+    assert tuple(int(part) for part in version.split(".")[:2]) >= (0, 5)
 
 
 @requires_registry

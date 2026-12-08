@@ -1,4 +1,4 @@
-"""Registry adapter behaviour against the mock registry and failure modes."""
+"""Registry adapter behaviour with the installed registry and simulated failures."""
 
 from __future__ import annotations
 
@@ -9,10 +9,18 @@ from do2screen.registry import (
     RegistryAdapter,
     RegistryIncompatibilityError,
 )
-from tests.mock_registry import MockStataRegistry
 
 
-class _BrokenRegistry(MockStataRegistry):
+class RegistryWithFault:
+    """Delegate lookups to the installed dictionary except the methods under test."""
+
+    def __getattr__(self, name):
+        import stata_registry
+
+        return getattr(stata_registry, name)
+
+
+class _BrokenRegistry(RegistryWithFault):
     # override the inherited method with a non-callable to simulate a missing
     # API surface on the upstream package.
     variable_effect = None
@@ -40,14 +48,7 @@ def test_unknown_token(registry):
 
 
 def test_upstream_unknown_token_is_normalized_to_none():
-    class RaisesForUnknown(MockStataRegistry):
-        def canonical_command(self, token):
-            result = super().canonical_command(token)
-            if result is None:
-                raise KeyError(token)
-            return result
-
-    adapter = RegistryAdapter(module=RaisesForUnknown())
+    adapter = RegistryAdapter()
     assert adapter.canonical_command("not_a_real_stata_command") is None
 
 
@@ -93,7 +94,7 @@ def test_broken_api_reported_as_incompatible():
 
 
 def test_missing_is_include_is_incompatible():
-    class NoInclude(MockStataRegistry):
+    class NoInclude(RegistryWithFault):
         is_include = None  # upstream does not export the optional method
 
     adapter = RegistryAdapter(module=NoInclude())
@@ -104,7 +105,7 @@ def test_missing_is_include_is_incompatible():
 
 
 def test_old_source_driver_registry_is_incompatible():
-    class OldRegistry(MockStataRegistry):
+    class OldRegistry(RegistryWithFault):
         __version__ = "0.3.9"
 
     adapter = RegistryAdapter(module=OldRegistry())
@@ -113,7 +114,7 @@ def test_old_source_driver_registry_is_incompatible():
 
 
 def test_raising_is_include_is_normalized():
-    class RaisingInclude(MockStataRegistry):
+    class RaisingInclude(RegistryWithFault):
         def is_include(self, command):
             raise RuntimeError("broken lookup")
 
@@ -128,3 +129,21 @@ def test_registry_module_is_never_imported_at_import_time():
 
     assert importlib.util.find_spec("do2screen.registry") is not None
     assert registry_module._MODULE_NAME == "stata_registry"
+
+
+def test_old_registry_cannot_silently_link_across_dataset_changes(tmp_path):
+    from do2screen.parser import Parser
+
+    class BeforeRoles(RegistryWithFault):
+        __version__ = "0.4.0"
+        command_role = None
+
+    registry = RegistryAdapter(module=BeforeRoles())
+    with pytest.raises(RegistryIncompatibilityError, match="command_role"):
+        registry.ensure_source_driver()
+    source = tmp_path / "loaded.do"
+    source.write_text('gen x = a\nuse "new", clear\ngen out = x\n', encoding="utf-8")
+    graph = Parser(registry).parse_graph(source)
+    assert graph.attributions == []
+    assert [block.range.start_line for block in graph.unresolved] == [1, 2, 3]
+    assert all("0.5.0" in block.context["registry_error"] for block in graph.unresolved)

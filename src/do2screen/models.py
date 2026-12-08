@@ -84,6 +84,8 @@ class LineRange(BaseModel):
     comment_start_line: int | None = None
     comment_end_line: int | None = None
     source_lines: list[str] = Field(default_factory=list)
+    start_column: int | None = None
+    end_column: int | None = None
 
 
 class RangeAttribution(BaseModel):
@@ -195,6 +197,30 @@ class VariableEffect(BaseModel):
     kind: LifecycleKind
 
 
+class UnresolvedMention(BaseModel):
+    """An unresolved statement that named a variable outside strings and comments."""
+
+    model_config = ConfigDict(frozen=True)
+
+    range: LineRange
+    occurrence_sequence: int | None = None
+
+
+class StatementInput(BaseModel):
+    """One use of a variable and the earlier statement supplying its value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    variable: str
+    role: Literal["formula", "condition", "group", "previous_value"]
+    definition: LineRange | None = None
+    definition_occurrence: int | None = None
+    candidate_definitions: list[LineRange] = Field(default_factory=list)
+    dataset_boundary: LineRange | None = None
+    status: Literal["located", "external", "unbound", "unordered"]
+    unresolved_mentions: list[UnresolvedMention] = Field(default_factory=list)
+
+
 class ProvenanceStatement(BaseModel):
     """One physical statement occurrence in a resolved lineage slice."""
 
@@ -203,6 +229,8 @@ class ProvenanceStatement(BaseModel):
     range: LineRange
     effects: list[VariableEffect] = Field(default_factory=list)
     occurrence_sequence: int | None = None
+    inputs: list[StatementInput] | None = None
+    statement_text: str | None = None
 
 
 class VariableProvenanceChunk(BaseModel):
@@ -221,9 +249,21 @@ class VariableProvenanceChunk(BaseModel):
     statements: list[ProvenanceStatement] = Field(default_factory=list)
     text: str = ""
     lineage_variables_without_ranges: list[str] = Field(default_factory=list)
+    target_unresolved_mentions: list[UnresolvedMention] = Field(default_factory=list)
     standalone_execution: Literal["not_assessed"] = "not_assessed"
     unresolved_blocks: list[UnresolvedBlock] = Field(default_factory=list)
     project_diagnostics: list[ProjectDiagnostic] = Field(default_factory=list)
+
+
+class TraceSettings(BaseModel):
+    """Versions and options used to produce a saved trace."""
+
+    model_config = ConfigDict(frozen=True)
+
+    package_version: str
+    registry_version: str
+    follow_parents: bool
+    include_labels: bool
 
 
 class TraceResult(BaseModel):
@@ -234,8 +274,9 @@ class TraceResult(BaseModel):
         ranges: Lifecycle ranges of the target variable across all sources;
             label events are included only when label tracking is enabled.
         ancestors: Recursively resolved ancestors of the target.
-        attributed_ranges: Complete ordered audit inventory of every attribution
-            (lifecycle and dependency references) for all variables.
+        attributed_ranges: Physical ranges attributed to variables. Lines shared
+            with unresolved statements are counted in unresolved_blocks.
+            Confirmed statements on those lines can still appear in the trace.
         unresolved_blocks: Every region that could not be attributed.
         coverage: Fraction of executable physical lines covered by at least one
             attributed range. Sentinel 1.0 when there are no executable lines.
@@ -265,4 +306,5 @@ class TraceResult(BaseModel):
     variable_identities: list[VariableIdentity] = Field(default_factory=list)
     manifest_path: str | None = None
     project_diagnostics: list[ProjectDiagnostic] = Field(default_factory=list)
+    settings: TraceSettings | None = None
     provenance_chunk: VariableProvenanceChunk | None = None

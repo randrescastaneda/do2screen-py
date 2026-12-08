@@ -32,7 +32,7 @@ EXPECTATIONS = [
     ("genopt.do", "groupmean", [4], []),
     ("drops.do", "dropme", [3, 5], []),
     ("drops.do", "also_drop", [4, 5], []),
-    ("prefixes.do", "rank", [3, 5], []),
+    ("prefixes.do", "rank", [3, 5], ["region"]),
     ("comments.do", "q", [3], []),
     ("comments.do", "r", [7], ["q"]),
     ("comments.do", "s", [8], ["r", "q"]),
@@ -41,7 +41,7 @@ EXPECTATIONS = [
     ("delimit.do", "d2", [4, 5], []),
     ("delimit.do", "d3", [7, 9], []),
     ("delimit.do", "d4", [11], ["d3"]),
-    ("factors.do", "age", [2, 6], []),
+    ("factors.do", "age", [2, 6], ["region"]),
     ("factors.do", "rate", [8, 9], ["wi", "weight"]),
     ("factors.do", "factorsum", [11], ["age", "region"]),
 ]
@@ -74,12 +74,12 @@ def test_strings_fixture_ignores_names_inside_strings(tmp_path):
     assert [r.start_line for r in result.ranges] == [6]
 
 
-def test_factor_qualifier_exclusions_do_not_leak(tmp_path):
+def test_condition_variables_are_included_and_numeric_ranges_are_excluded(tmp_path):
     content = (FIXTURES / "factors.do").read_text(encoding="utf-8")
     result, _ = trace_text(tmp_path, content, "adj")
     # The `in` qualifier and subscripts exclude the literal range tokens.
-    assert result.ancestors == ["age"]
-    # age is not modified by the replace guarded by `if region == 1`'s RHS.
+    assert result.ancestors == ["age", "region"]
+    # Line 6 modifies age conditionally on region.
     result_age, _ = trace_text(tmp_path, content, "age")
     assert [r.start_line for r in result_age.ranges] == [2, 6]
 

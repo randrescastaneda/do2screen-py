@@ -79,6 +79,8 @@ class Statement:
     brace_stack: list[BraceBlock] = field(default_factory=list)
     band: str = "statement"
     directive: str | None = None
+    start_column: int = 1
+    end_column: int = 1
 
 
 def _code_only(text: str, mask: str) -> str:
@@ -162,6 +164,7 @@ def assemble(
     pending_raw: list[str] = []
     pending_raw_mask: list[str] = []
     pending_lines: list[int] = []
+    first_column = last_column = 1
 
     def comment_range_before(start_line: int) -> tuple[int | None, int | None]:
         line_no = start_line - 1
@@ -210,57 +213,36 @@ def assemble(
                 comment_start_line=cs,
                 comment_end_line=ce,
                 delimit=stmt_mode,
+                start_column=first_column,
+                end_column=last_column,
             )
         )
 
-    def append_cr(
+    def append_piece(
         text: str,
         mask: str,
         line_no: int,
-        continued: bool = False,
-    ) -> None:
-        nonlocal pending_code, pending_raw, pending_raw_mask, pending_lines
-        code = _code_only(text, mask)
-        if not code.strip():
-            return
-        if pending_code is None:
-            pending_code = code
-            pending_raw = [text]
-            pending_raw_mask = [mask]
-            pending_lines = [line_no]
-        else:
-            pending_code += " " + code
-            pending_raw.append(text)
-            pending_raw_mask.append(mask)
-            if pending_lines[-1] != line_no:
-                pending_lines.append(line_no)
-        if not continued:
-            emit(pending_code, pending_raw, pending_raw_mask, pending_lines, CR)
-            clear_pending()
-
-    def append_semicolon_segment(
-        text: str,
-        mask: str,
-        line_no: int,
+        offset: int,
+        *,
         terminated: bool,
+        semicolon: bool = False,
     ) -> None:
-        nonlocal pending_code, pending_raw, pending_raw_mask, pending_lines
+        nonlocal pending_code, first_column, last_column
         code = _code_only(text, mask)
-        if not code.strip():
-            return
         if pending_code is None:
+            if not code.strip():
+                return
+            first_column = offset + 1
             pending_code = code
-            pending_raw = [text]
-            pending_raw_mask = [mask]
-            pending_lines = [line_no]
         else:
             pending_code += " " + code
-            pending_raw.append(text)
-            pending_raw_mask.append(mask)
-            if pending_lines[-1] != line_no:
-                pending_lines.append(line_no)
+        pending_raw.append(text)
+        pending_raw_mask.append(mask)
+        if not pending_lines or pending_lines[-1] != line_no:
+            pending_lines.append(line_no)
+        last_column = offset + len(text) + int(semicolon and terminated)
         if terminated:
-            emit(pending_code, pending_raw, pending_raw_mask, pending_lines, SEMICOLON)
+            emit(pending_code, pending_raw, pending_raw_mask, pending_lines, mode)
             clear_pending()
 
     def raw_index_after_code(text: str, mask: str, code_count: int) -> int:
@@ -308,6 +290,7 @@ def assemble(
         prefix_mask: str,
         directive: str,
         directive_code: str,
+        offset: int = 0,
     ) -> None:
         nonlocal mode, used_delimit
         cs, ce = comment_range_before(line_no)
@@ -324,6 +307,8 @@ def assemble(
                 delimit=CR,
                 band="directive",
                 directive=directive,
+                start_column=offset + 1,
+                end_column=offset + len(prefix_text),
             )
         )
         if directive == ";":
@@ -332,30 +317,41 @@ def assemble(
         elif directive in _CR_DIRECTIVES:
             mode = CR
 
-    def process_semicolon_piece(text: str, mask: str, line_no: int) -> None:
+    def process_semicolon_piece(text: str, mask: str, line_no: int, offset: int = 0) -> None:
         """Process semicolon-separated pieces, preserving raw masks and directives."""
         segments = _split_semicolon(text, mask)
         for index, (segment_text, segment_mask) in enumerate(segments):
             terminated = index < len(segments) - 1
+            start = offset
+            offset += len(segment_text) + int(terminated)
             parts = directive_parts(segment_text, segment_mask)
             if parts is not None:
                 directive, prefix_text, prefix_mask, tail_text, tail_mask, directive_code = parts
-                add_directive(line_no, prefix_text, prefix_mask, directive, directive_code)
+                add_directive(line_no, prefix_text, prefix_mask, directive, directive_code, start)
                 if _code_only(tail_text, tail_mask).strip():
                     if mode == SEMICOLON:
-                        process_semicolon_piece(tail_text, tail_mask, line_no)
+                        process_semicolon_piece(
+                            tail_text, tail_mask, line_no, start + len(prefix_text)
+                        )
                     else:
-                        append_cr(tail_text, tail_mask, line_no)
+                        append_piece(
+                            tail_text, tail_mask, line_no, start + len(prefix_text), terminated=True
+                        )
                 continue
             if mode == SEMICOLON:
-                append_semicolon_segment(segment_text, segment_mask, line_no, terminated)
+                append_piece(
+                    segment_text,
+                    segment_mask,
+                    line_no,
+                    start,
+                    terminated=terminated,
+                    semicolon=True,
+                )
             else:
-                append_cr(segment_text, segment_mask, line_no)
+                append_piece(segment_text, segment_mask, line_no, start, terminated=True)
 
     for line in lines:
-        head_text, head_mask, continued = _continuation_info(
-            line.text, line.code_mask
-        )
+        head_text, head_mask, continued = _continuation_info(line.text, line.code_mask)
         if mode == CR:
             parts = directive_parts(head_text, head_mask)
             if parts is not None and pending_code is None:
@@ -369,11 +365,19 @@ def assemble(
                 )
                 if _code_only(tail_text, tail_mask).strip():
                     if mode == SEMICOLON:
-                        process_semicolon_piece(tail_text, tail_mask, line.line_no)
+                        process_semicolon_piece(
+                            tail_text, tail_mask, line.line_no, len(prefix_text)
+                        )
                     else:
-                        append_cr(tail_text, tail_mask, line.line_no, continued)
+                        append_piece(
+                            tail_text,
+                            tail_mask,
+                            line.line_no,
+                            len(prefix_text),
+                            terminated=not continued,
+                        )
                 continue
-            append_cr(head_text, head_mask, line.line_no, continued)
+            append_piece(head_text, head_mask, line.line_no, 0, terminated=not continued)
         else:
             process_semicolon_piece(head_text, head_mask, line.line_no)
 

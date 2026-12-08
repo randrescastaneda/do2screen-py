@@ -14,7 +14,6 @@ from do2screen.project import (
 )
 from do2screen.provenance import render_markdown
 from do2screen.registry import RegistryAdapter
-from tests.mock_registry import MockStataRegistry
 
 
 def write_source(tmp_path, name: str, text: str):
@@ -28,7 +27,7 @@ def project_trace(spec, variable: str, **kwargs):
     return trace_project(
         spec,
         variable,
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
         **kwargs,
     )
 
@@ -54,7 +53,7 @@ def test_ordered_files_merge_lifecycle_and_ancestors(tmp_path):
     ]
     project = build_project_graph(
         files_spec([first, second]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     assert_project_records_complete(project)
 
@@ -92,7 +91,7 @@ def test_include_occurrences_are_replayed_at_call_sites_and_cached(tmp_path, mon
     assert [item.range.start_line for item in result.provenance_chunk.statements] == [1, 1, 3, 1, 5]
     project = build_project_graph(
         files_spec([root]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     assert_project_records_complete(project)
 
@@ -106,7 +105,7 @@ def test_include_occurrence_stream_distinguishes_repeat_from_recursion(tmp_path)
     )
     project = build_project_graph(
         files_spec([root]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     child_occurrences = [
         occurrence
@@ -131,7 +130,7 @@ def test_same_line_include_calls_keep_each_outcome(tmp_path):
     )
     project = build_project_graph(
         files_spec([root]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     blocks = [
         block
@@ -154,7 +153,7 @@ def test_recursive_include_is_terminal_and_does_not_replay_child(tmp_path):
     second = write_source(tmp_path, "b.do", 'include "a.do"\ngen b = 1\n')
     project = build_project_graph(
         files_spec([first]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     assert len(project.occurrences) == 2
     assert any(
@@ -205,7 +204,7 @@ def test_project_graph_records_real_source_lines_for_every_terminal_range(tmp_pa
     )
     project = build_project_graph(
         files_spec([root]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     assert_project_records_complete(project)
     expected = {
@@ -287,7 +286,7 @@ def test_unordered_directory_chunk_includes_explicit_warning(tmp_path):
 
     markdown = render_markdown(result)
     assert result.provenance_chunk.ordering == "per_source"
-    assert "Warning: no global execution sequence is known" in markdown
+    assert "Global execution order is unknown" in markdown
 
 
 def test_unordered_directory_retains_within_source_dependency(tmp_path):
@@ -530,7 +529,29 @@ def test_project_records_cover_same_line_delimiter_statements(tmp_path):
     )
     project = build_project_graph(
         files_spec([root]),
-        registry=RegistryAdapter(module=MockStataRegistry()),
+        registry=RegistryAdapter(),
     )
     assert_project_records_complete(project)
-    assert [attribution.range.start_line for attribution in project.attributions] == [1]
+    assert not project.attributions
+    assert any(
+        block.reason == "unknown_command" and block.range.start_line == 1
+        for block in project.unresolved
+    )
+    chunk = project_trace(files_spec([root]), "x").provenance_chunk
+    assert [step.statement_text.strip() for step in chunk.statements] == ["gen x = 1;"]
+
+
+def test_unordered_shared_source_lists_candidate_definitions(tmp_path):
+    first = write_source(tmp_path, "a.do", 'gen x = a\ninclude "lib.do"\n')
+    second = write_source(tmp_path, "b.do", 'gen x = b\ninclude "lib.do"\n')
+    child = write_source(tmp_path, "lib.do", "gen out = x\n")
+    result = project_trace(directory_spec(tmp_path), "out")
+    step, = [
+        step for step in result.provenance_chunk.statements
+        if step.range.source == str(child.resolve())
+    ]
+    evidence, = step.inputs
+    assert evidence.status == "unordered" and evidence.definition is None
+    assert [r.source for r in evidence.candidate_definitions] == [
+        str(first.resolve()), str(second.resolve())
+    ]

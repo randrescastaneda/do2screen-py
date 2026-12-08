@@ -31,8 +31,11 @@ from do2screen.models import (
     ProvenanceStatement,
     RangeAttribution,
     SourceProvenance,
+    StatementInput,
     TraceResult,
+    TraceSettings,
     UnresolvedBlock,
+    UnresolvedMention,
     VariableContext,
     VariableEffect,
     VariableIdentity,
@@ -42,7 +45,7 @@ from do2screen.models import (
 from do2screen.registry import RegistryIncompatibilityError
 from do2screen.trace import trace, trace_directory, trace_files, trace_manifest
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "LifecycleKind",
@@ -53,8 +56,11 @@ __all__ = [
     "RangeAttribution",
     "RegistryIncompatibilityError",
     "SourceProvenance",
+    "StatementInput",
     "TraceResult",
+    "TraceSettings",
     "UnresolvedBlock",
+    "UnresolvedMention",
     "VariableEffect",
     "VariableContext",
     "VariableIdentity",

@@ -30,7 +30,11 @@ requires_registry = pytest.mark.skipif(
         ),
         ("destring x, generate(y)", [("y", "created"), ("x", "referenced")]),
         ("encode x, gen(y)", [("y", "created"), ("x", "referenced")]),
-        ("merge 1:1 id using other.dta", [("_merge", "created")]),
+        ("merge 1:1 id using other.dta", [("_merge", "created"), ("id", "referenced")]),
+        (
+            'merge 1:1 id using "other.dta", generate(joined)',
+            [("joined", "created"), ("id", "referenced")],
+        ),
         ("merge m:1 id using other.dta, nogen", []),
     ],
 )
@@ -47,5 +51,5 @@ def test_upstream_stacked_prefixes(tmp_path):
     path.write_text("quietly capture bysort region: generate x = 1\n", encoding="utf-8")
     graph = Parser(RegistryAdapter()).parse_graph(str(path))
     assert [(item.variable, item.kind) for item in graph.attributions] == [
-        ("x", "created")
+        ("x", "created"), ("region", "referenced")
     ]

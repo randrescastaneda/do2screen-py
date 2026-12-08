@@ -17,37 +17,8 @@ from collections.abc import Iterable
 from do2screen.ingest import directory_spec, files_spec, manifest_spec
 from do2screen.models import SourceProvenance, TraceResult, VariableTrace
 from do2screen.parser import ParsedGraph, Parser
-from do2screen.provenance import ProvenanceEvent, build_provenance_chunk
+from do2screen.provenance import build_provenance_chunk
 from do2screen.registry import RegistryAdapter
-
-
-def _resolve_ancestors(variable: str, parents: dict[str, list[str]]) -> list[str]:
-    """Iterative depth-first ancestor resolution with cycle termination.
-
-    Traverses direct parents depth-first in first-reference order; each
-    variable appears at most once. The target itself is never its own ancestor
-    (self-references via ``replace x = x`` are seeded as visited). An explicit
-    stack keeps long real-world dependency chains from exhausting the Python
-    recursion limit.
-    """
-    out: list[str] = []
-    visited: set[str] = {variable}
-    # Each frame holds (node, next parent index) mirroring the recursive walk.
-    stack: list[tuple[str, int]] = [(variable, 0)]
-    while stack:
-        node, idx = stack[-1]
-        plist = parents.get(node, [])
-        if idx >= len(plist):
-            stack.pop()
-            continue
-        stack[-1] = (node, idx + 1)
-        parent = plist[idx]
-        if parent in visited:
-            continue
-        visited.add(parent)
-        out.append(parent)
-        stack.append((parent, 0))
-    return out
 
 
 def _coverage_pairs(graph: ParsedGraph) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
@@ -96,12 +67,10 @@ def build_result(
     follow_parents: bool,
 ) -> TraceResult:
     """Project a parsed graph onto a ``TraceResult`` for one variable."""
-    target_lifecycle = graph.lifecycle.get(variable, [])
-    if follow_parents:
-        ancestors = _resolve_ancestors(variable, graph.parents)
-    else:
-        ancestors = []
+    from do2screen.project import legacy_derivation
 
+    ancestors, events, settings, mentions = legacy_derivation(graph, variable, follow_parents)
+    target_lifecycle = graph.lifecycle.get(variable, [])
     coverage = coverage_of(graph)
     lineage_variables = [variable, *ancestors]
 
@@ -114,66 +83,18 @@ def build_result(
         coverage=coverage,
         sources=[f.provenance for f in graph.files],
         source=graph.files[0].provenance if graph.files else _empty_source(graph.root_path),
+        settings=settings,
         provenance_chunk=build_provenance_chunk(
             variable,
             lineage_variables,
-            _legacy_provenance_events(graph),
+            events,
             ordering="execution",
             include_labels=graph.include_labels,
             unresolved_blocks=graph.unresolved,
             project_diagnostics=[],
+            target_mentions=mentions,
         ),
     )
-
-
-def _legacy_provenance_events(graph: ParsedGraph) -> list[ProvenanceEvent]:
-    """Replay the parsed legacy include graph in call-site order."""
-    by_source = {
-        os.path.realpath(os.path.abspath(parsed.path)): parsed for parsed in graph.files
-    }
-    events: list[ProvenanceEvent] = []
-    active: set[str] = set()
-
-    def replay(parsed, sequence: int) -> None:
-        canonical = os.path.realpath(os.path.abspath(parsed.path))
-        if canonical in active:
-            return
-        active.add(canonical)
-        try:
-            ordered_events = sorted(
-                enumerate(parsed.events),
-                key=lambda item: (
-                    item[1].range.start_line,
-                    item[1].range.end_line,
-                    item[0],
-                ),
-            )
-            for _, event in ordered_events:
-                if event.kind == "records" and event.attributions:
-                    events.append(
-                        ProvenanceEvent(
-                            range=event.range,
-                            attributions=tuple(event.attributions),
-                            occurrence_sequence=sequence,
-                        )
-                    )
-                if event.kind != "include" or event.include_source is None:
-                    continue
-                child = by_source.get(
-                    os.path.realpath(os.path.abspath(event.include_source))
-                )
-                if child is None:
-                    continue
-                nonlocal_occurrence[0] += 1
-                replay(child, nonlocal_occurrence[0])
-        finally:
-            active.remove(canonical)
-
-    nonlocal_occurrence = [0]
-    if graph.files:
-        nonlocal_occurrence[0] = 1
-        replay(graph.files[0], nonlocal_occurrence[0])
-    return events
 
 
 def _empty_source(root_path: str) -> SourceProvenance:

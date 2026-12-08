@@ -50,7 +50,7 @@ The top-level result of tracing one variable through one source graph.
 | `variable` | `str` | The traced target variable |
 | `ranges` | `list[LineRange]` | Lifecycle ranges of the target across all sources |
 | `ancestors` | `list[str]` | Recursively resolved ancestors (empty when `follow_parents=False`) |
-| `attributed_ranges` | `list[RangeAttribution]` | Complete audit inventory for all variables |
+| `attributed_ranges` | `list[RangeAttribution]` | Physical ranges attributed to variables across the files |
 | `unresolved_blocks` | `list[UnresolvedBlock]` | Regions that could not be attributed |
 | `coverage` | `float` | Fraction of executable lines covered by at least one attribution |
 | `sources` | `list[SourceProvenance]` | Provenance of every traversed source, in traversal order |
@@ -61,6 +61,12 @@ The top-level result of tracing one variable through one source graph.
 | `manifest_path` | `str \| None` | Canonical manifest path for manifest input |
 | `project_diagnostics` | `list[ProjectDiagnostic]` | Non-terminal project uncertainty and input facts |
 | `provenance_chunk` | `VariableProvenanceChunk \| None` | Target-focused auditable lineage slice; defaulted for old persisted JSON |
+| `settings` | `TraceSettings \| None` | Versions of the package and registry, plus `follow_parents` and `include_labels` used for this result |
+
+A physical line that includes any unresolved statement belongs to the unresolved
+inventory. A confirmed statement sharing that line remains available at its
+exact position in the variable's `ranges` and `provenance_chunk.statements` when
+selected. This keeps line counts and statement-level evidence consistent.
 
 ---
 
@@ -73,6 +79,8 @@ An inclusive range of physical source lines.
 | `source` | `str` | Path of the source file |
 | `start_line` | `int` | First physical line (1-based, inclusive) |
 | `end_line` | `int` | Last physical line (1-based, inclusive) |
+| `start_column` | `int \| None` | First character of the statement on its first line, counted from 1 |
+| `end_column` | `int \| None` | Last character of the statement on its last line, counted from 1 |
 | `comment_start_line` | `int \| None` | First line of a preceding full-line comment |
 | `comment_end_line` | `int \| None` | Last line of that preceding comment |
 | `source_lines` | `list[str]` | Decoded physical lines from `start_line` through `end_line`, without terminators |
@@ -197,6 +205,7 @@ JSON created before this feature continues to validate.
 | `statements` | `list[ProvenanceStatement]` | Selected lifecycle statements, one per physical execution occurrence |
 | `text` | `str` | Deterministic marked Stata source block for display |
 | `lineage_variables_without_ranges` | `list[str]` | Selected lineage variables without a resolved lifecycle statement |
+| `target_unresolved_mentions` | `list[UnresolvedMention]` | Unresolved statements that explicitly name the target outside quoted text and comments |
 | `standalone_execution` | `"not_assessed"` | Explicitly records that executable completeness is not assessed |
 | `unresolved_blocks` | `list[UnresolvedBlock]` | All parser uncertainty records from the traversed result |
 | `project_diagnostics` | `list[ProjectDiagnostic]` | All project uncertainty and input facts from the traversed result |
@@ -207,7 +216,34 @@ and an optional `occurrence_sequence`. Effects are limited to `created`,
 never emitted as statements. A physical statement with multiple selected effects
 appears once with all effects preserved. `text` marks each group with a Stata
 comment such as `* [file.do:38 | wages:created | occurrence:1]` and joins groups
-with one blank line while preserving `LineRange.source_lines` exactly.
+with one blank line while preserving `LineRange.source_lines` exactly. On a line
+with multiple commands this compatibility field can contain neighboring commands.
+Use `statement_text` for the exact selected command. It includes a semicolon
+delimiter when present.
+
+Each current statement has an `inputs` list. An empty list means the step has
+no recorded variable inputs. A null list means an older result did not keep
+that information. Each input has a variable name and one role.
+
+| Role | What the input supplies |
+|---|---|
+| `formula` | A value used by the statement |
+| `condition` | A condition that selects observations |
+| `group` | The group within which a calculation runs |
+| `previous_value` | The value retained where a conditional or partial change does not apply |
+
+The input's `definition` identifies the last confirmed value-changing statement
+visible when the input was read. In ordered inputs, `definition_occurrence`
+identifies which visit to the file supplied that value. The `status` is
+`located` when the source is known, `external` when the value could come from
+outside the supplied code, `unbound` when a known name has no active definition,
+or `unordered` when a possible definition is in another unordered file. If several roots visit the
+same statement with different active values, `candidate_definitions` lists the
+source locations observed in those visits.
+`dataset_boundary` locates the change of dataset when it limits a link.
+`unresolved_mentions` identifies earlier unresolved code that explicitly names
+the input and may affect its value. An absence of such mentions does not rule
+out code with dynamically constructed names.
 
 For `trace()`, explicit file lists, and manifests, statements are selected from
 the available call-site execution stream. Explicit file lists and manifests
@@ -228,14 +264,15 @@ again and does not add command vocabulary.
   attribution can establish ancestry but does not become a source statement by
   itself.
 - The target's lifecycle statements are included, followed by lifecycle
-  statements for the exact ancestor definitions reachable from the target.
+  statements for the input definitions reachable at each use. A later replacement
+  or drop of an input does not explain its earlier value.
 - In ordered project modes, occurrence-qualified definition edges prevent an
   older, superseded same-name definition from leaking into the chunk.
 - `--no-follow-parents` / `follow_parents=False` makes `lineage_variables`
   contain only the target and excludes ancestor lifecycle statements.
 - Label statements are selected only with `--labels` /
   `include_labels=True`. They remain present in the complete
-  `attributed_ranges` inventory regardless.
+  physical inventory whenever their lines are attributed.
 - One physical statement occurrence appears once, even if it has several
   selected effects. All selected effects are retained in `effects` and in the
   marker comment.
@@ -323,18 +360,14 @@ Treat `text` as an auditable code excerpt, not as a generated standalone do file
 
 `--format markdown` and `render_markdown()` produce these sections:
 
-1. `# Variable provenance: <target>`
-2. Assessment: resolved lineage slice, standalone execution disclaimer, and
-   ordering semantics
-3. Target, resolved ancestors, complete lineage, and names without ranges
-4. `## Resolved lineage code`: one contiguous fenced `stata` block containing
-   the marked statements, or an explicit no-statements message
-5. `## Potential replication context`: every unresolved block followed by every
-   project diagnostic, or an explicit no-context message
+1. The target name and the available ordering information.
+2. A summary of file-wide uncertainty, including any unresolved statements that explicitly name the target.
+3. A derivation step for each selected statement, with its effects, exact Stata code, file, line, and input roles. Each input points to its last confirmed definition when known.
+4. File-wide context with the full unresolved blocks and project diagnostics.
 
-Fences expand automatically when source text contains backtick runs, so the
-document remains valid Markdown without changing source lines. Paths and other
-inline values are escaped. Rendering is deterministic and offline.
+Reports from older records identify missing input information. If the record
+has no saved excerpt, the report can show matching source history by file.
+It cannot recover the original selection or execution order.
 
 ### Edge-case behavior
 
@@ -540,39 +573,20 @@ present in a real result. `source_lines` is included on every displayed
 
 ## Representative Markdown Example
 
-The same result requested with `--format markdown` is:
+For a current result from `tests/fixtures/sample.do`, the step creating `income`
+appears as follows.
 
 ````markdown
-# Variable provenance: income
+### `income` created
 
-Resolved lineage slice. Standalone Stata execution is not assessed.
-Ordering: execution order.
-
-Target variable: `income`
-Resolved ancestor variables: `wages`, `transfers`
-Lineage variables: `income`, `wages`, `transfers`
-Lineage variables without lifecycle ranges:
-- None
-
-## Resolved lineage code
+Source `tests/fixtures/sample.do:4 (column 1)` (occurrence 1)
 
 ```stata
-* [data/clean.do:38 | wages:created | occurrence:1]
-gen wages = 1200
-
-* [data/clean.do:39 | transfers:created | occurrence:1]
-gen transfers = 300
-
-* [data/clean.do:42 | income:created | occurrence:1]
 gen income = wages + transfers
-
-* [data/clean.do:45 | income:modified | occurrence:1]
-replace income = income * 1.05
 ```
 
-## Potential replication context
-
-No unresolved blocks or project diagnostics were recorded.
+- Formula input `wages` — last confirmed at `tests/fixtures/sample.do:2 (column 1)` (occurrence 1).
+- Formula input `transfers` — last confirmed at `tests/fixtures/sample.do:3 (column 1)` (occurrence 1).
 ````
 
 ---
@@ -586,6 +600,6 @@ No unresolved blocks or project diagnostics were recorded.
 | `2` | Invalid invocation or manifest schema; usage message on stderr |
 
 Project input diagnostics are serialized in `project_diagnostics` on successful
-JSON partial results and rendered under potential replication context in
+JSON partial results and rendered under file-wide context in
 Markdown. They are not emitted as stderr errors. Parser terminal uncertainty
 remains in `unresolved_blocks` and is likewise rendered in Markdown.
