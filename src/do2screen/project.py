@@ -719,6 +719,11 @@ def _apply_event(
                 _input_link(project, dataset, name, role, unbound=unbound, unordered=unordered)
             )
 
+    # Each pair reads the names as they stood before this statement, even in a swap.
+    prior_bindings = {key: dataset.active.get(key) for key in event.input_roles}
+    for old in event.renamed_from.values():
+        dataset.active.pop(old, None)
+        dataset.mentions.pop(old, None)
     for target in event.attributions:
         kind, name = target.kind, target.variable
         if kind == "referenced" or (kind == "labelled" and not include_labels):
@@ -726,7 +731,13 @@ def _apply_event(
         state.lifecycle_by_variable.setdefault(name, []).append(target.range)
         state.lifecycle_event_ids_by_variable.setdefault(name, []).append(event_id)
         previous = dataset.active.get(name)
-        inputs = list(links)
+        if event.renamed_from:
+            inputs = [
+                link for link in links
+                if link.input.role != "formula" or link.input.variable == event.renamed_from[name]
+            ]
+        else:
+            inputs = list(links)
         if (
             kind == "modified"
             and event.reads_previous_value
@@ -750,7 +761,7 @@ def _apply_event(
         if node is not None:
             node.lifecycle_ranges.append(target.range)
             for link in inputs:
-                source = dataset.active.get(link.input.variable)
+                source = prior_bindings.get(link.input.variable)
                 if link.input.variable != name:
                     node.add_parent(link.input.variable, source.context.node_id if source else None)
         if kind in ("created", "modified"):
@@ -761,10 +772,6 @@ def _apply_event(
         elif kind == "dropped":
             dataset.mentions.pop(name, None)
             dataset.active.pop(name, None)
-
-    if event.effect == "renames":
-        for reference in references:
-            dataset.active.pop(reference.variable, None)
 
 
 def _add_ordered_diagnostics(

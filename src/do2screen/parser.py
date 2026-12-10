@@ -45,6 +45,7 @@ class ParsedEvent:
     dataset_action: str | None = None
     mentioned_names: tuple[str, ...] = ()
     reads_previous_value: bool = True
+    renamed_from: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -440,7 +441,11 @@ class Parser:
             )
             return
 
-        dispositions = self._apply_effect(effect, shape, role)
+        renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
+        if renamed_from:
+            dispositions = (_pairs(list(renamed_from), "created"), list(renamed_from.values()))
+        else:
+            dispositions = self._apply_effect(effect, shape, role)
         if dispositions is None:
             self._record_unresolved(
                 parsed,
@@ -482,6 +487,7 @@ class Parser:
                 and not shape.restricted
                 else None
             ),
+            renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
             command=canonical,
             effect=effect,
@@ -513,10 +519,6 @@ class Parser:
                 return _pairs(shape.targets, "modified"), []
             if shape.kind == "varlist":
                 return _pairs(shape.targets, "modified"), []
-            return None
-        if effect == "renames":
-            if shape.kind == "varlist" and len(shape.targets) == 2:
-                return [(shape.targets[1], "created")], [shape.targets[0]]
             return None
         if effect == "removes":
             if role == "keep_listed" and shape.literal_varlist:
@@ -559,6 +561,7 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        renamed_from: dict[str, str],
         reads_previous_value: bool,
         dataset_action: str | None,
         command: str,
@@ -584,7 +587,9 @@ class Parser:
             )
             if kind != "labelled" or self.include_labels:
                 parsed.lifecycle.setdefault(variable, []).append(line_range)
-            for source in input_roles:
+            for source, roles in input_roles.items():
+                if renamed_from and source != renamed_from[variable] and roles == ["formula"]:
+                    continue
                 if source not in parsed.parents.setdefault(variable, []):
                     parsed.parents[variable].append(source)
         for source in input_roles:
@@ -609,6 +614,7 @@ class Parser:
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
                 reads_previous_value=reads_previous_value,
+                renamed_from=renamed_from,
                 dataset_action=dataset_action,
             )
         )

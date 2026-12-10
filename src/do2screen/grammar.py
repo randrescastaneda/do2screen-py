@@ -184,6 +184,25 @@ class Shape:
     literal_varlist: bool = False
 
 
+def rename_pairs(code: str) -> dict[str, str]:
+    """Map each new literal name to its old name. Unknown forms return no pairs."""
+    tokens = [token.text for token in tokenize(code)]
+    if len(tokens) == 2:
+        old, new = tokens[:1], tokens[1:]
+    elif tokens[:1] == ["("] and tokens[-1:] == [")"] and ")" in tokens[1:-1]:
+        end = tokens.index(")")
+        if tokens[end + 1:end + 2] != ["("]:
+            return {}
+        old, new = tokens[1:end], tokens[end + 2:-1]
+    else:
+        return {}
+    if not old or len(old) != len(new) or len(set(old)) != len(old) or len(set(new)) != len(new):
+        return {}
+    if any(not _IDENT_RE.fullmatch(name) or name in _SYSTEM_NAMES for name in old + new):
+        return {}
+    return dict(zip(new, old))
+
+
 def _qualifier_start(tokens: list[Token]) -> int:
     """Index of the first top-level ``if``/``in`` qualifier, or len(tokens)."""
     paren = 0

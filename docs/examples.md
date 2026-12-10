@@ -153,6 +153,11 @@ gen out = new_name * 2
 The rename is tracked through a generic dependency edge: `old_name` is the source
 of the `new_name` definition, without rewriting earlier physical ranges.
 
+For `rename (a b) (c d)`, the trace for `c` follows `a`, and the trace for
+`d` follows `b`. The two pairs share one statement. Both read the old
+names before either new name takes effect. Wildcards, ranges, and rename
+options remain unresolved.
+
 ---
 
 ## 3. Include Graph Traversal
