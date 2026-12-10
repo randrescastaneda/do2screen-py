@@ -44,7 +44,7 @@ class ParsedEvent:
     input_roles: dict[str, list[str]] = field(default_factory=dict)
     statement_text: str | None = None
     dataset_action: str | None = None
-    dataset_path: str | None = None
+    dataset_file: grammar.DatasetFile | None = None
     mentioned_names: tuple[str, ...] = ()
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
@@ -173,7 +173,7 @@ class Parser:
             executable_lines=scanned.executable_line_numbers(),
             source_lines=physical_lines,
         )
-        if decoded.encoding == "windows-1252" or decoded.replaced:
+        if decoded.encoding not in ("utf-8", "utf-8-sig"):
             message = f"Source decoded as {decoded.encoding}."
             if decoded.replaced:
                 message += " Undecodable bytes were replaced with U+FFFD."
@@ -430,8 +430,11 @@ class Parser:
             )
             return
 
-        path = grammar.dataset_path(statement.raw, command_token, role) if role else None
+        file_ref = grammar.dataset_file(statement.raw, command_token, role) if role else None
         action = _dataset_action(role, rest)
+        if action == "save_data" and statement.brace_stack:
+            # The enclosing block may never execute. Its save cannot establish a snapshot.
+            action = "invalidate_saved_paths"
         if action is not None:
             self._record_unresolved(
                 parsed,
@@ -439,7 +442,7 @@ class Parser:
                 "no_variable_attribution" if role == "drop_listed" else "unsupported_effect",
                 {"command": canonical, "effect": effect},
                 dataset_action=action,
-                dataset_path=path,
+                dataset_file=file_ref,
             )
             return
         if role in grammar.READ_ROLES:
@@ -465,7 +468,7 @@ class Parser:
         if role == "label_names" or (role == "local_macro" and shape.literal_varlist):
             self._record_unresolved(
                 parsed, statement, "no_variable_attribution", {"command": canonical},
-                mentions_variables=False,
+                mentions_variables=role == "local_macro",
             )
             return
         if role not in grammar.READ_ROLES and effect in _UNSUPPORTED_EFFECTS and not (
@@ -510,8 +513,8 @@ class Parser:
                 "no_variable_attribution",
                 {"command": canonical},
                 mentions_variables=shape.kind not in ("read", "label_definition"),
-                dataset_action="merge_data" if role == "merge" and path else None,
-                dataset_path=path,
+                dataset_action="merge_data" if role == "merge" and file_ref else None,
+                dataset_file=file_ref,
             )
             return
         self._apply_attribution(
@@ -519,14 +522,14 @@ class Parser:
             statement,
             targets,
             input_roles,
-            dataset_path=path,
+            dataset_file=file_ref,
             dataset_action=(
                 "keep_listed"
                 if role == "keep_listed"
                 and shape.targets
                 and shape.literal_varlist
                 and not shape.restricted
-                else "merge_data" if role == "merge" and path else None
+                else "merge_data" if role == "merge" and file_ref else None
             ),
             renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
@@ -607,7 +610,7 @@ class Parser:
         renamed_from: dict[str, str],
         reads_previous_value: bool,
         dataset_action: str | None,
-        dataset_path: str | None,
+        dataset_file: grammar.DatasetFile | None,
         command: str,
         effect: str,
     ) -> None:
@@ -660,7 +663,7 @@ class Parser:
                 reads_previous_value=reads_previous_value,
                 renamed_from=renamed_from,
                 dataset_action=dataset_action,
-                dataset_path=dataset_path,
+                dataset_file=dataset_file,
             )
         )
 
@@ -746,7 +749,7 @@ class Parser:
         *,
         dataset_action: str | None = None,
         mentions_variables: bool = True,
-        dataset_path: str | None = None,
+        dataset_file: grammar.DatasetFile | None = None,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -770,7 +773,7 @@ class Parser:
                 unresolved=block,
                 kind="unresolved",
                 dataset_action=dataset_action,
-                dataset_path=dataset_path,
+                dataset_file=dataset_file,
                 mentioned_names=(
                     ()
                     if not mentions_variables or dataset_action

@@ -53,3 +53,17 @@ def test_notes_text_and_option_names_do_not_become_variables(tmp_path):
     result = trace_files([path], "y")
     assert [(a.variable, a.kind) for a in result.attributed_ranges] == [("y", "referenced")] * 3
     assert not result.unresolved_blocks
+
+
+def test_short_options_and_column_position(tmp_path):
+    path = tmp_path / "options.do"
+    path.write_text("sum y, d\ntab y, m\ntab y, mi nol\norder y, after(x)\n")
+    result = trace_files([path], "y")
+    assert result.unresolved_blocks == []
+    assert [(a.range.start_line, a.variable) for a in result.attributed_ranges] == [
+        (1, "y"),
+        (2, "y"),
+        (3, "y"),
+        (4, "y"),
+        (4, "x"),
+    ]

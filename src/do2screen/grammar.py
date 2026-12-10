@@ -393,7 +393,7 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
 
 
 READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
-              "note_target", "display_format"}
+              "note_target", "display_format", "read_summary", "read_table", "order_columns"}
 
 
 def read_shape(code: str, role: str) -> Shape:
@@ -424,11 +424,25 @@ def read_shape(code: str, role: str) -> Shape:
     options = [token.text for token in tokens[comma + 1:]]
     # Accept options with known argument roles. In particular, a tabulation
     # with generate() can create an unknown number of indicator variables.
+    option_variables = []
     i = 0
     while i < len(options):
         if options[i] in ("missing", "detail", "row", "column", "cell", "nolabel", "clean",
                           "meanonly", "first", "last", "missok"):
             i += 1
+        elif role == "read_summary" and "detail".startswith(options[i]):
+            i += 1
+        elif role == "read_table" and (
+            "missing".startswith(options[i])
+            or (len(options[i]) >= 3 and "nolabel".startswith(options[i]))
+        ):
+            i += 1
+        elif (role == "order_columns"
+              and ("after".startswith(options[i]) or "before".startswith(options[i]))
+              and i + 3 < len(options) and options[i + 1] == "("
+              and _IDENT_RE.fullmatch(options[i + 2]) and options[i + 3] == ")"):
+            option_variables.append(options[i + 2])
+            i += 4
         elif (role == "read_levels" and "local".startswith(options[i])
               and i + 3 < len(options) and options[i + 1] == "("
               and _IDENT_RE.fullmatch(options[i + 2]) and options[i + 3] == ")"):
@@ -443,7 +457,7 @@ def read_shape(code: str, role: str) -> Shape:
         for t in body
     ):
         return Shape("unsupported")
-    sources = _variable_like_sequence(body, len(body))
+    sources = _variable_like_sequence(body, len(body)) + option_variables
     conditions = []
     if qualifier < len(arguments) and arguments[qualifier].text == "if":
         condition = arguments[qualifier + 1:]
@@ -463,16 +477,56 @@ def format_variables(code: str) -> list[str] | None:
     return list(dict.fromkeys(words))
 
 
-def dataset_path(raw: str, token: str, role: str) -> str | None:
-    """Read one literal filename in the supported dataset I/O forms.
+@dataclass(frozen=True)
+class DatasetFile:
+    path: str
+    keepusing: frozenset[str] | None = None
+    includes_using_only: bool = True
+    includes_matches: bool = True
+    includes_master_values: bool = True
 
-    Match the whole statement so a macro, selection, option, or second input
-    cannot be mistaken for a complete saved dataset.
-    """
-    path = r'(?:"([^"\x24\x60\x27]+)"|([A-Za-z0-9_./:\\-]+))'
+
+def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
+    """Accept only options whose effect on the incoming columns and rows is known."""
+    columns = None
+    results = {"1", "2", "3"}
+    keep_codes = {"master": "1", "masters": "1", "using": "2", "usings": "2",
+                  "match": "3", "matches": "3", "matched": "3"}
+    seen = set()
+    while options:
+        option = re.match(r"([a-z]+)(?:\(([^()]*)\))?(?=\s|$)", options)
+        if option is None:
+            return None
+        name, argument = option.groups()
+        words = argument.split() if argument else []
+        if name in seen:
+            return None
+        seen.add(name)
+        if name == "keepusing" and words and all(_IDENT_RE.fullmatch(w) for w in words):
+            columns = frozenset(keys + words)
+        elif name == "keep" and words:
+            results = {keep_codes.get(w, w) for w in words}
+            if not results <= {"1", "2", "3"}:
+                return None
+        elif len(name) >= 5 and "nogenerate".startswith(name) and argument is None:
+            pass
+        elif len(name) >= 3 and "generate".startswith(name) and _IDENT_RE.fullmatch(argument or ""):
+            pass
+        else:
+            return None
+        options = options[option.end():].lstrip()
+    return DatasetFile(
+        path, keepusing=columns, includes_using_only="2" in results,
+        includes_matches="3" in results, includes_master_values=bool(results & {"1", "3"}),
+    )
+
+
+def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
+    """Match a complete literal file reference, without expanding data-dependent syntax."""
+    path = r'(?:"(?P<quoted>[^"\x24\x60\x27]+)"|(?P<bare>[A-Za-z0-9_./:\\-]+))'
     if role == "merge":
-        before = r"(?:1|m):(?:1|m)\s+(?:[A-Za-z_]\w*\s+)+using\s+"
-        options = r"(?:\s*,\s*(?:nogen(?:erate)?|gen(?:erate)?\(\w+\)))?"
+        before = r"(?:1|m):(?:1|m)\s+(?P<keys>(?:[A-Za-z_]\w*\s+)+)using\s+"
+        options = r"(?:\s*,\s*(?P<options>.*?))?"
     elif role == "append_data":
         before, options = r"using\s+", ""
     elif role == "replace_data":
@@ -485,7 +539,10 @@ def dataset_path(raw: str, token: str, role: str) -> str | None:
     match = re.fullmatch(pattern, raw)
     if not match:
         return None
-    return match[1] or match[2]
+    filename = match["quoted"] or match["bare"]
+    if role == "merge":
+        return _merge_file(filename, match["options"] or "", match["keys"].split())
+    return DatasetFile(filename)
 
 
 def label_shape(code: str) -> Shape:

@@ -379,12 +379,12 @@ def _replay_occurrence(
     active.append(canonical)
     try:
         for event_index, event in enumerate(_ordered_events(parsed.events)):
-            project.execution_events.append(
-                ExecutionEvent(occurrence, event, event_index)
-            )
+            position = len(project.execution_events)
+            execution = ExecutionEvent(occurrence, event, event_index)
+            project.execution_events.append(execution)
             if event.kind != "include":
                 continue
-            _replay_include(
+            resolved = _replay_include(
                 project,
                 parser,
                 cache,
@@ -395,6 +395,10 @@ def _replay_occurrence(
                 event_index=event_index,
                 active=active,
             )
+            if not resolved:
+                project.execution_events[position] = replace(
+                    execution, event=replace(event, dataset_action="invalidate_saved_paths")
+                )
     finally:
         active.pop()
 
@@ -410,7 +414,7 @@ def _replay_include(
     caller_occurrence: SourceOccurrence,
     event_index: int,
     active: list[str],
-) -> None:
+) -> bool:
     target = event.include_target or ""
     caller_range = event.range
     if not target or _contains_include_macro(target):
@@ -421,7 +425,7 @@ def _replay_include(
             reason="macro_or_missing",
             event_index=event_index,
         )
-        return
+        return False
 
     child_path = _canonical(
         target
@@ -436,7 +440,7 @@ def _replay_include(
             reason="cycle",
             event_index=event_index,
         )
-        return
+        return False
     if len(active) >= _MAX_INCLUDE_DEPTH:
         _record_include_terminal(
             project,
@@ -445,7 +449,7 @@ def _replay_include(
             reason="depth_exceeded",
             event_index=event_index,
         )
-        return
+        return False
     if project.mode == "directory" and project.root_path:
         if not _is_within(project.root_path, child_path):
             _record_include_terminal(
@@ -455,7 +459,7 @@ def _replay_include(
                 reason="outside_project",
                 event_index=event_index,
             )
-            return
+            return False
 
     try:
         child = _get_cached_file(parser, cache, child_path)
@@ -468,7 +472,7 @@ def _replay_include(
             error=str(exc),
             event_index=event_index,
         )
-        return
+        return False
 
     _register_file(project, child)
     _persist_file_records(project, child)
@@ -489,6 +493,7 @@ def _replay_include(
         caller_sequence=caller_occurrence.sequence,
         active=active,
     )
+    return True
 
 
 def _ordered_events(events: Iterable[ParsedEvent]) -> list[ParsedEvent]:
@@ -548,6 +553,8 @@ def legacy_derivation(
         occurrence = SourceOccurrence(parsed.path, 0, len(project.occurrences) + 1)
         project.occurrences.append(occurrence)
         for index, event in enumerate(_ordered_events(parsed.events)):
+            if event.kind == "include" and event.include_source is None:
+                event = replace(event, dataset_action="invalidate_saved_paths")
             project.execution_events.append(ExecutionEvent(occurrence, event, index))
             if event.kind == "include" and event.include_source is not None:
                 replay(sources[event.include_source])
@@ -627,15 +634,29 @@ def _build_lineage(
 
     # Ordered roots share saved files. Unordered roots have independent file histories.
     files_by_scope: dict[int, dict[str, dict[str, tuple[int, ...]]]] = {}
+    readable_roots = {occurrence.root_order for occurrence in project.occurrences}
+    last_root = -1
     for event_id, execution in enumerate(project.execution_events):
         event = execution.event
         scope = 0 if project.ordered else execution.occurrence.root_order
         dataset = state.datasets.setdefault(scope, DataState())
+        root = execution.occurrence.root_order
+        if project.ordered and root != last_root:
+            if any(i not in readable_roots for i in range(last_root + 1, root)):
+                files_by_scope.pop(scope, None)
+            last_root = root
         action = event.dataset_action
+        if action is None and event.unresolved and event.unresolved.reason in (
+            "unknown_command", "macro_or_loop", "unresolved_include", "unterminated_structure",
+            "unsupported_effect", "unsupported_syntax",
+        ):
+            # Unmodeled code can overwrite a file outside the visible execution stream.
+            action = "invalidate_saved_paths"
         if action:
             saved = state.saved_datasets.setdefault(scope, [])
             files = files_by_scope.setdefault(scope, {})
-            path = event.dataset_path
+            file_ref = event.dataset_file
+            path = file_ref.path if file_ref else None
             if action == "invalidate_saved_paths":
                 files.clear()
             elif action == "save_data":
@@ -647,7 +668,16 @@ def _build_lineage(
                         for name in dict.fromkeys((*dataset.active, *dataset.candidates))
                     }
             elif action in ("merge_data", "append_data"):
+                if file_ref is not None and not file_ref.includes_master_values:
+                    dataset = DataState(boundary=event.range)
                 for name, incoming in files.get(path, {}).items():
+                    if file_ref.keepusing is not None and name not in file_ref.keepusing:
+                        continue
+                    if not file_ref.includes_using_only and (
+                        not file_ref.includes_matches or dataset.origins(name)
+                    ):
+                        # On matched rows the master supplies any overlapping variable.
+                        continue
                     candidates = (*dataset.origins(name), *incoming)
                     dataset.candidates[name] = tuple(dict.fromkeys(candidates))
                     dataset.active.pop(name, None)
