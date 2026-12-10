@@ -90,8 +90,11 @@ comment range is included so the consumer can display the comments alongside the
 code.
 
 `source_lines` is inclusive and ordered, so its length is
-`end_line - start_line + 1`. Text is decoded as UTF-8 after removing a leading
-BOM; undecodable bytes use the replacement character. The payload is physical
+`end_line - start_line + 1`. The reader tries UTF-8 first. A leading UTF-8 byte-order mark identifies
+UTF-8 explicitly and is stripped. Without that mark, invalid UTF-8 triggers
+a Windows-1252 fallback. `SourceProvenance.encoding` records the choice.
+A `source_encoding` diagnostic reports fallback decoding and any replacement
+of unreadable bytes with U+FFFD. The payload is physical
 line text, not reconstructed statement text and not byte-for-byte source data.
 
 ---
@@ -169,6 +172,7 @@ Provenance metadata for one traversed source file.
 | `line_count` | `int` | Number of physical lines |
 | `used_delimit` | `bool` | True when the source uses `#delimit ;` anywhere |
 | `traversal_index` | `int` | Ordered index of first physical-source registration (0 = first registered source) |
+| `encoding` | `str \| None` | Encoding used to read this file. Older saved results can omit it. |
 
 ## Project Metadata
 

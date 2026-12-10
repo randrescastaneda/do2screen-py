@@ -109,7 +109,8 @@ performs no network calls, randomness, or environment-dependent lookups.
 - `sources` / `source` — provenance (path, line count, `#delimit` usage,
   traversal order) per traversed file.
 - `LineRange.source_lines` — inclusive decoded physical source lines without
-  terminators. UTF-8 BOMs are removed and undecodable bytes use U+FFFD.
+  terminators. The reader tries UTF-8 first, then Windows-1252 for older files.
+  Each source records its encoding. Decoding warnings appear in the trace.
 - `input_mode`, `project_files`, `variable_identities`, and `manifest_path` —
   project metadata, defaulted for legacy results.
 - `project_diagnostics` — non-terminal project uncertainty and input facts;

@@ -200,20 +200,35 @@ def _scan_line(
     state["mask"] = mask
 
 
-def read_source(path: str | Path) -> str:
-    """Read and decode a source file deterministically.
+@dataclass(frozen=True)
+class DecodedSource:
+    text: str
+    encoding: str
+    replaced: bool = False
 
-    Uses ``utf-8-sig`` (strips a leading Windows BOM) with an ``errors="replace"``
-    policy so undecodable bytes never crash the caller. A diagnostic is written
-    to stderr once when replacement characters were introduced, so the CLI never
-    fails on a malformed file and the caller can still account for the line.
-    """
+
+def decode_source(path: str | Path) -> DecodedSource:
+    """Prefer UTF-8 and use a fixed Windows-1252 fallback for legacy files."""
     raw = Path(path).read_bytes()
-    text = raw.decode("utf-8-sig", errors="replace")
-    if "\ufffd" in text:
+    encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    try:
+        return DecodedSource(raw.decode(encoding), encoding)
+    except UnicodeDecodeError:
+        if encoding == "utf-8":
+            encoding = "windows-1252"
+            text = raw.decode(encoding, errors="replace")
+            # Windows-1252 itself cannot encode U+FFFD.
+            if "\ufffd" not in text:
+                return DecodedSource(text, encoding)
+        else:
+            text = raw.decode(encoding, errors="replace")
         print(
-            f"do2screen: warning: {path}: undecodable bytes replaced "
-            f"(U+FFFD) while reading",
+            f"do2screen: warning: {path}: undecodable bytes replaced while reading {encoding}",
             file=sys.stderr,
         )
-    return text
+        return DecodedSource(text, encoding, replaced=True)
+
+
+def read_source(path: str | Path) -> str:
+    """Return the decoded text for callers that only need the file contents."""
+    return decode_source(path).text

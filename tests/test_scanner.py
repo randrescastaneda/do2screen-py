@@ -121,7 +121,7 @@ def test_bom_is_stripped(tmp_path):
 
 def test_undecodable_bytes_replaced_with_diagnostic(tmp_path, capsys):
     path = tmp_path / "bad.do"
-    path.write_bytes(b"gen x = 1\n\xff\xfe bad\n")
+    path.write_bytes(b"gen x = 1\n\x81 bad\n")
     text = read_source(path)
     assert "\ufffd" in text
     assert "warning" in capsys.readouterr().err

@@ -15,12 +15,13 @@ from typing import Any
 from do2screen import grammar
 from do2screen.models import (
     LineRange,
+    ProjectDiagnostic,
     RangeAttribution,
     SourceProvenance,
     UnresolvedBlock,
 )
 from do2screen.registry import RegistryAdapter, RegistryIncompatibilityError
-from do2screen.scanner import read_source, scan
+from do2screen.scanner import decode_source, scan
 from do2screen.statements import Statement, assemble
 
 _MAX_INCLUDE_DEPTH = 64
@@ -54,6 +55,7 @@ class ParsedFile:
 
     path: str
     provenance: SourceProvenance
+    diagnostics: list[ProjectDiagnostic] = field(default_factory=list)
     attributions: list[RangeAttribution] = field(default_factory=list)
     lifecycle: dict[str, list[LineRange]] = field(default_factory=dict)
     parents: dict[str, list[str]] = field(default_factory=dict)
@@ -148,8 +150,8 @@ class Parser:
         depth: int = 0,
         recurse_includes: bool = True,
     ) -> ParsedFile:
-        text = read_source(path)
-        scanned = scan(text)
+        decoded = decode_source(path)
+        scanned = scan(decoded.text)
         statements, brace_blocks, _, used_delimit, unterminated_comment = assemble(
             scanned
         )
@@ -158,6 +160,7 @@ class Parser:
         self._active_paths.add(canonical)
         physical_lines = [line.text for line in scanned.lines]
         provenance = SourceProvenance(
+            encoding=decoded.encoding,
             path=norm_path,
             line_count=len(physical_lines),
             used_delimit=used_delimit,
@@ -169,6 +172,21 @@ class Parser:
             executable_lines=scanned.executable_line_numbers(),
             source_lines=physical_lines,
         )
+        if decoded.encoding == "windows-1252" or decoded.replaced:
+            message = f"Source decoded as {decoded.encoding}."
+            if decoded.replaced:
+                message += " Undecodable bytes were replaced with U+FFFD."
+            parsed.diagnostics.append(
+                ProjectDiagnostic(
+                    source=norm_path,
+                    code="source_encoding",
+                    message=message,
+                    context={
+                        "encoding": decoded.encoding,
+                        "bytes_replaced": "true" if decoded.replaced else "false",
+                    },
+                )
+            )
         graph.files.append(parsed)
 
         last_line = max(len(physical_lines), 1)
