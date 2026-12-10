@@ -144,6 +144,13 @@ Everything the tracer learned about one variable.
 
 ## UnresolvedBlock
 
+A literal `local name words` defines a macro and receives
+`no_variable_attribution`. A later use of the macro can still be unresolved.
+The same no-variable reason applies to `numlabel`, which ships with Stata
+and operates on value-label names. For known community commands whose
+arguments are unmodeled, such as `labmask` and `renvars`, the block records
+`unsupported_effect` and `context.origin = "user_written"`.
+
 A region of recognized-but-unattributed code, reported explicitly rather than
 silently dropped.
 

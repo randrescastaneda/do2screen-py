@@ -432,6 +432,18 @@ class Parser:
                 {"enclosing_block": "none"},
             )
             return
+        if role == "user_written_unmodeled":
+            self._record_unresolved(
+                parsed, statement, "unsupported_effect",
+                {"command": canonical, "effect": effect, "origin": "user_written"},
+            )
+            return
+        if role == "label_names" or (role == "local_macro" and shape.literal_varlist):
+            self._record_unresolved(
+                parsed, statement, "no_variable_attribution", {"command": canonical},
+                mentions_variables=False,
+            )
+            return
         if role not in grammar.READ_ROLES and effect in _UNSUPPORTED_EFFECTS and not (
             effect == "restructures" and role == "merge" and shape.kind == "restructure"
         ):

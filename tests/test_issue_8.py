@@ -18,6 +18,10 @@ keep `keepvars'
     assert blocks[7].reason == "macro_or_loop"
     # numlabel ships with Stata and operates on label names.
     assert blocks[3].reason == "no_variable_attribution"
+    assert [m.range.start_line for m in result.provenance_chunk.target_unresolved_mentions] == [
+        4,
+        5,
+    ]
     for line in (4, 5):
         assert blocks[line].reason == "unsupported_effect"
         assert blocks[line].context["origin"] == "user_written"
