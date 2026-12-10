@@ -35,3 +35,14 @@ def test_fallback_is_reported_once_for_a_repeated_source(tmp_path):
     diagnostics = [d for d in result.project_diagnostics if d.code == "source_encoding"]
     assert len(diagnostics) == 1
     assert diagnostics[0].context == {"encoding": "windows-1252", "bytes_replaced": "false"}
+
+
+def test_mixed_source_preserves_utf8_and_converts_single_bytes(tmp_path):
+    path = tmp_path / "mixed.do"
+    path.write_bytes("gen y = 1 // niño ".encode() + b"educaci\xf3n\n")
+    result = trace_files([path], "y")
+    (step,) = result.provenance_chunk.statements
+    assert step.statement_text == "gen y = 1 // niño educación"
+    assert result.source.encoding == "mixed-utf-8-windows-1252"
+    (diagnostic,) = result.project_diagnostics
+    assert diagnostic.context == {"encoding": result.source.encoding, "bytes_replaced": "false"}

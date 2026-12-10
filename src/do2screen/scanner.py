@@ -20,6 +20,8 @@ Handled lexical forms:
 
 from __future__ import annotations
 
+import codecs
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -210,23 +212,30 @@ class DecodedSource:
 def decode_source(path: str | Path) -> DecodedSource:
     """Prefer UTF-8 and use a fixed Windows-1252 fallback for legacy files."""
     raw = Path(path).read_bytes()
-    encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    bom = raw.startswith(codecs.BOM_UTF8)
+    encoding = "utf-8-sig" if bom else "utf-8"
     try:
         return DecodedSource(raw.decode(encoding), encoding)
     except UnicodeDecodeError:
-        if encoding == "utf-8":
-            encoding = "windows-1252"
-            text = raw.decode(encoding, errors="replace")
-            # Windows-1252 itself cannot encode U+FFFD.
-            if "\ufffd" not in text:
-                return DecodedSource(text, encoding)
-        else:
-            text = raw.decode(encoding, errors="replace")
-        print(
-            f"do2screen: warning: {path}: undecodable bytes replaced while reading {encoding}",
-            file=sys.stderr,
+        # Surrogate escapes mark just the invalid bytes, preserving all valid UTF-8.
+        text = raw.decode(encoding, errors="surrogateescape")
+    invalid_bytes = re.compile(r"[\udc80-\udcff]+")
+    valid_text = invalid_bytes.sub("", text)
+    encoding = "mixed-utf-8-windows-1252" if bom or not valid_text.isascii() else "windows-1252"
+    replaced = False
+
+    def decode_legacy_bytes(match: re.Match[str]) -> str:
+        nonlocal replaced
+        span = match.group().encode("utf-8", errors="surrogateescape").decode(
+            "windows-1252", errors="replace"
         )
-        return DecodedSource(text, encoding, replaced=True)
+        replaced |= "\ufffd" in span
+        return span
+
+    text = invalid_bytes.sub(decode_legacy_bytes, text)
+    detail = "; undecodable bytes replaced with U+FFFD" if replaced else ""
+    print(f"do2screen: warning: {path}: decoded as {encoding}{detail}", file=sys.stderr)
+    return DecodedSource(text, encoding, replaced=replaced)
 
 
 def read_source(path: str | Path) -> str:

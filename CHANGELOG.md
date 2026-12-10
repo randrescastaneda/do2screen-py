@@ -1,6 +1,14 @@
 # Changes in do2screen-py
 
-## 1.0.0 (unreleased)
+## 1.1.0 (unreleased)
+
+- Read-only commands and display formats now count as references. Their lines can raise coverage and reduce unresolved counts. Short label forms follow the same rules as full forms. Group renames retain the corresponding input for each output.
+- Literal local lists remain visible as possible variable mentions. Known community commands with unmodeled behavior carry `context.origin = "user_written"`.
+- A saved dataset can contribute `candidate_definitions` even when an input is marked `external`. Consumers following these inputs should check the candidates. Unobserved writes invalidate remembered saves.
+- The optional `SourceProvenance.encoding` field records how source text was read. Single-file and project results carry `source_encoding` diagnostics for Windows-1252 and mixed files. The reader also warns on standard error. Older saved results still load.
+- Tracing with an installed dictionary requires version 0.6.0 or newer and the command roles used by this tracer. Incompatible installations raise a registry error.
+
+## 1.0.0
 
 Variable reports now link inputs to the definitions visible when each statement used them. Conditions and grouping variables contribute inputs. Changing or restoring the dataset changes which definitions can be used.
 
