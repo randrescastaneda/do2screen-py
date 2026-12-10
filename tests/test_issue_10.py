@@ -1,3 +1,5 @@
+import pytest
+
 from do2screen import trace_files
 
 
@@ -16,3 +18,36 @@ replace y = 0 if z == 1
     (value,) = [i for i in step.inputs if i.role == "previous_value"]
     origins = [value.definition] if value.definition else value.candidate_definitions
     assert [(r.source, r.start_line) for r in origins] == [(str(path), 2)]
+
+
+@pytest.mark.parametrize(
+    "reload",
+    [
+        'use "part1.dta", clear',
+        'merge 1:1 id using "part1.dta"',
+        'append using "part1.dta"',
+    ],
+)
+def test_saved_inputs_across_ordered_files(tmp_path, reload):
+    first = tmp_path / "first.do"
+    second = tmp_path / "second.do"
+    first.write_text('gen y = x + 1\nsave "part1.dta", replace\n')
+    second.write_text(f'use "other.dta", clear\n{reload}\ngen z = y\n')
+    result = trace_files([first, second], "z")
+    (value,) = result.provenance_chunk.statements[-1].inputs
+    origins = [value.definition] if value.definition else value.candidate_definitions
+    assert [(r.source, r.start_line) for r in origins] == [(str(first), 1)]
+
+
+@pytest.mark.parametrize("filename", ["different.dta", "$folder/part1.dta"])
+def test_different_or_unknown_paths_do_not_link(tmp_path, filename):
+    path = tmp_path / "source.do"
+    path.write_text(
+        'gen y = 1\nsave "part1.dta", replace\nuse "other.dta", clear\n'
+        f'merge 1:1 id using "{filename}"\ngen z = y\n'
+    )
+    result = trace_files([path], "z")
+    (value,) = result.provenance_chunk.statements[-1].inputs
+    assert value.status == "external"
+    assert not value.candidate_definitions
+    assert value.definition is None
