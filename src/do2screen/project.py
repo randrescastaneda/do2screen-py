@@ -321,6 +321,7 @@ def _register_file(project: ProjectGraph, parsed: ParsedFile) -> None:
     if canonical in project.files:
         return
     index = len(project.file_order)
+    project.diagnostics.extend(parsed.diagnostics)
     project.files[canonical] = parsed
     project.file_order[canonical] = index
     project.sources.append(
