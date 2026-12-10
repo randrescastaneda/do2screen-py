@@ -37,3 +37,19 @@ count if y == 1
         assert {
             (a.variable, a.kind) for a in result.attributed_ranges if a.range.start_line == line
         } == {(name, "referenced") for name in names}
+
+
+def test_output_options_and_destructive_subcommands_stay_uncertain(tmp_path):
+    path = tmp_path / "variants.do"
+    path.write_text("tab y, gen(flag)\nduplicates drop y, force\nduplicates tag y, gen(flag)\n")
+    result = trace_files([path], "y")
+    assert [b.range.start_line for b in result.unresolved_blocks] == [1, 2, 3]
+    assert not result.attributed_ranges
+
+
+def test_notes_text_and_option_names_do_not_become_variables(tmp_path):
+    path = tmp_path / "notes.do"
+    path.write_text("note y: a note about x\nlevelsof y, local(saved)\nduplicates r y\n")
+    result = trace_files([path], "y")
+    assert [(a.variable, a.kind) for a in result.attributed_ranges] == [("y", "referenced")] * 3
+    assert not result.unresolved_blocks

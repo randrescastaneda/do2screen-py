@@ -420,7 +420,10 @@ class Parser:
                 dataset_action=action,
             )
             return
-        shape = grammar.analyze(rest)
+        if role in grammar.READ_ROLES:
+            shape = grammar.read_shape(rest, role)
+        else:
+            shape = grammar.analyze(rest)
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
                 parsed,
@@ -429,7 +432,7 @@ class Parser:
                 {"enclosing_block": "none"},
             )
             return
-        if effect in _UNSUPPORTED_EFFECTS and not (
+        if role not in grammar.READ_ROLES and effect in _UNSUPPORTED_EFFECTS and not (
             effect == "restructures" and role == "merge" and shape.kind == "restructure"
         ):
             self._record_unresolved(
@@ -466,6 +469,7 @@ class Parser:
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
+                mentions_variables=shape.kind != "read",
             )
             return
         self._apply_attribution(
@@ -493,6 +497,8 @@ class Parser:
         role: str | None,
     ) -> tuple[list[tuple[str, str]], list[str]] | None:
         """Map a registry effect and a generic grammar shape to records."""
+        if role in grammar.READ_ROLES:
+            return ([], shape.sources) if shape.kind == "read" else None
         if effect == "creates":
             if shape.kind == "assignment":
                 return _pairs(shape.targets, "created"), shape.sources
@@ -693,6 +699,7 @@ class Parser:
         context: dict[str, str],
         *,
         dataset_action: str | None = None,
+        mentions_variables: bool = True,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -718,7 +725,8 @@ class Parser:
                 dataset_action=dataset_action,
                 mentioned_names=(
                     ()
-                    if dataset_action or reason == "unresolved_include" or "include" in context
+                    if not mentions_variables or dataset_action
+                    or reason == "unresolved_include" or "include" in context
                     else grammar.literal_mentions(statement.code)
                 ),
                 statement_text=_statement_text(line_range),

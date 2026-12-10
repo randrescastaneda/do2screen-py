@@ -1,3 +1,3 @@
 * Recognized commands with an unsupported dataset effect.
-summarize income
+display income
 gen income = 1

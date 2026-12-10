@@ -35,7 +35,7 @@ pip install -e ".[docs]"                # mkdocs-material + mkdocstrings
     Install the tested command dictionary for variable tracing and for the full test suite.
 
     ```sh
-    python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@16a5d6605d8319b492f5d9bb72f108cbef9876cd"
+    python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@6e6cad34de58c651198db190bc90d071693f406e"
     ```
 
     If command roles are unavailable, single-file tracing records unresolved commands and project tracing reports the missing capability.

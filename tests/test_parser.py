@@ -89,7 +89,7 @@ def test_unknown_user_ado(tmp_path):
 
 
 def test_unsupported_effect_none(tmp_path):
-    graph, _ = parse(tmp_path, "summarize x\n")
+    graph, _ = parse(tmp_path, "display x\n")
     assert "unsupported_effect" in reasons(graph)
 
 

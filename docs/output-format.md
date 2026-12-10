@@ -96,6 +96,12 @@ line text, not reconstructed statement text and not byte-for-byte source data.
 
 ---
 
+A read-only statement with literal variable names can produce `referenced`
+records. For example, `tab y` and `count if y == 1` reference `y`. A
+tabulation that generates new variables and an unmodeled subcommand or option
+remain unresolved. A read with no concrete variable to attribute is recorded
+under `no_variable_attribution`.
+
 ## RangeAttribution
 
 One attributed executable statement tied to one variable.

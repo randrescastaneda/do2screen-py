@@ -373,6 +373,62 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
     )
 
 
+READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
+              "note_target"}
+
+
+def read_shape(code: str, role: str) -> Shape:
+    """Extract confirmed inputs, leaving commands with unmodeled options unresolved."""
+    tokens = tokenize(code)
+    if any(is_macro(token.text) for token in tokens):
+        return Shape("macro", has_macro=True)
+    if role == "note_target":
+        colon = next((i for i, token in enumerate(tokens) if token.text == ":"), None)
+        if colon is not None:
+            if colon > 1:
+                return Shape("unsupported")
+            tokens = tokens[:colon]
+        elif tokens and "list".startswith(tokens[0].text):
+            tokens = tokens[1:]
+        elif tokens:
+            # Without an explicit list subcommand the first word can also be a note action.
+            return Shape("unsupported")
+        tokens = [t for t in tokens if t.text != "_dta"]
+    if role == "duplicates_subcommand":
+        if not tokens or not "report".startswith(tokens[0].text):
+            return Shape("unsupported")
+        tokens = tokens[1:]
+    comma = _top_level_comma(tokens)
+    options = [token.text for token in tokens[comma + 1:]]
+    # Accept options with known argument roles. In particular, a tabulation
+    # with generate() can create an unknown number of indicator variables.
+    i = 0
+    while i < len(options):
+        if options[i] in ("missing", "detail", "row", "column", "cell", "nolabel", "clean",
+                          "meanonly", "first", "last", "missok"):
+            i += 1
+        elif (role == "read_levels" and "local".startswith(options[i])
+              and i + 3 < len(options) and options[i + 1] == "("
+              and _IDENT_RE.fullmatch(options[i + 2]) and options[i + 3] == ")"):
+            i += 4
+        else:
+            return Shape("unsupported")
+    arguments = tokens[:comma]
+    qualifier = _qualifier_start(arguments)
+    body = arguments[:qualifier]
+    if role != "read_expression" and any(
+        not _IDENT_RE.fullmatch(t.text) or t.text in _SYSTEM_NAMES or t.text == "using"
+        for t in body
+    ):
+        return Shape("unsupported")
+    sources = _variable_like_sequence(body, len(body))
+    conditions = []
+    if qualifier < len(arguments) and arguments[qualifier].text == "if":
+        condition = arguments[qualifier + 1:]
+        conditions = _variable_like_sequence(condition, _qualifier_start(condition))
+    return Shape("read", sources=sources, qualifier_sources=conditions)
+
+
 def _label_shape(tokens: list[Token]) -> Shape | None:
     """Extract variable targets from label subcommand syntax."""
     if not tokens:
