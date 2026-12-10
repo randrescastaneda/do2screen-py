@@ -51,3 +51,33 @@ def test_different_or_unknown_paths_do_not_link(tmp_path, filename):
     assert value.status == "external"
     assert not value.candidate_definitions
     assert value.definition is None
+
+
+def test_later_save_replaces_earlier_candidates(tmp_path):
+    path = tmp_path / "saved.do"
+    path.write_text(
+        "gen y = 1\nsave part.dta\nreplace y = x\nsave part.dta, replace\n"
+        "use part.dta, clear\ngen z = y\n"
+    )
+    result = trace_files([path], "z")
+    (value,) = result.provenance_chunk.statements[-1].inputs
+    assert [r.start_line for r in value.candidate_definitions] == [3]
+
+
+@pytest.mark.parametrize("intervening", ['cd "elsewhere"', 'save "$destination", replace'])
+def test_uncertain_file_identity_discards_saved_links(tmp_path, intervening):
+    path = tmp_path / "saved.do"
+    path.write_text(f"gen y = 1\nsave part.dta\n{intervening}\nuse part.dta, clear\ngen z = y")
+    (value,) = trace_files([path], "z").provenance_chunk.statements[-1].inputs
+    assert value.status == "external"
+    assert not value.candidate_definitions
+
+
+def test_append_does_not_certify_one_side_of_a_shared_variable(tmp_path):
+    path = tmp_path / "shared.do"
+    path.write_text(
+        "gen y = 1\nsave part.dta\nuse base.dta, clear\ngen y = 2\nappend using part.dta\ngen z = y"
+    )
+    (value,) = trace_files([path], "z").provenance_chunk.statements[-1].inputs
+    assert value.definition is None
+    assert {r.start_line for r in value.candidate_definitions} == {1, 4}

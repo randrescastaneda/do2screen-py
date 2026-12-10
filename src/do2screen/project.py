@@ -138,11 +138,21 @@ class DataState:
     boundary: LineRange | None = None
     mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
 
+    # A dataset operation can provide several plausible earlier value events.
+    candidates: dict[str, tuple[int, ...]] = field(default_factory=dict)
+
+    def origins(self, name: str) -> tuple[int, ...]:
+        binding = self.active.get(name)
+        if binding is not None:
+            return (binding.event_id,)
+        return self.candidates.get(name, ())
+
     def snapshot(self) -> DataState:
         return DataState(
             self.active.copy(),
             self.boundary,
             {name: locations.copy() for name, locations in self.mentions.items()},
+            self.candidates.copy(),
         )
 
 
@@ -614,6 +624,8 @@ def _build_lineage(
     if not project.ordered:
         state.cross_root_candidates = _build_cross_root_candidate_index(project)
 
+    # Ordered roots share saved files. Unordered roots have independent file histories.
+    files_by_scope: dict[int, dict[str, dict[str, tuple[int, ...]]]] = {}
     for event_id, execution in enumerate(project.execution_events):
         event = execution.event
         scope = 0 if project.ordered else execution.occurrence.root_order
@@ -621,13 +633,33 @@ def _build_lineage(
         action = event.dataset_action
         if action:
             saved = state.saved_datasets.setdefault(scope, [])
-            if action == "preserve":
+            files = files_by_scope.setdefault(scope, {})
+            path = event.dataset_path
+            if action == "invalidate_saved_paths":
+                files.clear()
+            elif action == "save_data":
+                if path is None:
+                    files.clear()
+                else:
+                    files[path] = {
+                        name: dataset.origins(name)
+                        for name in dict.fromkeys((*dataset.active, *dataset.candidates))
+                    }
+            elif action in ("merge_data", "append_data"):
+                for name, incoming in files.get(path, {}).items():
+                    candidates = (*dataset.origins(name), *incoming)
+                    dataset.candidates[name] = tuple(dict.fromkeys(candidates))
+                    dataset.active.pop(name, None)
+            elif action == "preserve":
                 saved.append(dataset.snapshot())
             elif action == "discard":
                 if saved:
                     saved.pop()
             elif action == "keep_listed":
                 retained = set(event.parent_variables)
+                dataset.candidates = {
+                    key: value for key, value in dataset.candidates.items() if key in retained
+                }
                 dataset.mentions = {
                     key: value for key, value in dataset.mentions.items() if key in retained
                 }
@@ -639,7 +671,7 @@ def _build_lineage(
             elif action == "restore" and saved:
                 dataset = saved.pop()
             else:
-                dataset = DataState(boundary=event.range)
+                dataset = DataState(boundary=event.range, candidates=files.get(path, {}).copy())
             state.datasets[scope] = dataset
         if event.mentioned_names:
             mention = UnresolvedMention(
@@ -673,6 +705,8 @@ def _input_link(
     status = "external"
     if definition is not None:
         status = "located"
+    elif dataset.candidates.get(name):
+        status = "external"
     elif unordered:
         status = "unordered"
     elif unbound and dataset.boundary is None:
@@ -682,6 +716,9 @@ def _input_link(
             variable=name,
             role=role,
             definition=definition.event.range if definition else None,
+            candidate_definitions=[
+                project.execution_events[i].event.range for i in dataset.candidates.get(name, ())
+            ],
             definition_occurrence=(
                 definition.occurrence.sequence if definition and project.ordered else None
             ),
@@ -708,7 +745,7 @@ def _apply_event(
     links: list[InputLink] = []
     for reference in references:
         name = reference.variable
-        unbound = name not in dataset.active and name in state.known_variables
+        unbound = not dataset.origins(name) and name in state.known_variables
         unordered = unbound and bool(state.cross_root_candidates.get((occurrence.root_order, name)))
         if unordered:
             state.unordered_cross_file_references.append((occurrence, reference))
@@ -734,6 +771,8 @@ def _apply_event(
         ):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
+        if kind != "labelled":
+            dataset.candidates.pop(name, None)
 
         node = previous.context if previous else None
         if kind == "created" or (kind == "modified" and node is None):
@@ -765,6 +804,7 @@ def _apply_event(
     if event.effect == "renames":
         for reference in references:
             dataset.active.pop(reference.variable, None)
+            dataset.candidates.pop(reference.variable, None)
 
 
 def _add_ordered_diagnostics(
@@ -1057,11 +1097,13 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
             for mention in alternative.unresolved_mentions:
                 if mention not in mentions:
                     mentions.append(mention)
-            if alternative.definition is not None and alternative.definition not in origins:
-                origins.append(alternative.definition)
+            for origin in [alternative.definition, *alternative.candidate_definitions]:
+                if origin is not None and origin not in origins:
+                    origins.append(origin)
         if any(
             item.status != first.status
             or item.definition != first.definition
+            or item.candidate_definitions != first.candidate_definitions
             or item.dataset_boundary != first.dataset_boundary
             for item in alternatives
         ):

@@ -256,6 +256,14 @@ outside the supplied code, `unbound` when a known name has no active definition,
 or `unordered` when a possible definition is in another unordered file. If several roots visit the
 same statement with different active values, `candidate_definitions` lists the
 source locations observed in those visits.
+
+When a literal `save` is followed by a plain `use`, `merge ... using`, or
+`append using` of the same filename, `candidate_definitions` can also point
+to values present at the save. These links describe possible inputs. The
+tracer does not inspect the data to decide which observations supplied them.
+Paths are matched as written in execution order. Separate directory roots
+have independent saved-file histories. Macro paths, selections of variables
+from a file, and unmodeled options do not supply saved-file links.
 `dataset_boundary` locates the change of dataset when it limits a link.
 `unresolved_mentions` identifies earlier unresolved code that explicitly names
 the input and may affect its value. An absence of such mentions does not rule

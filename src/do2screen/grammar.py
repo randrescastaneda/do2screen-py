@@ -444,6 +444,31 @@ def format_variables(code: str) -> list[str] | None:
     return list(dict.fromkeys(words))
 
 
+def dataset_path(raw: str, token: str, role: str) -> str | None:
+    """Read one literal filename in the supported dataset I/O forms.
+
+    Match the whole statement so a macro, selection, option, or second input
+    cannot be mistaken for a complete saved dataset.
+    """
+    path = r'(?:"([^"\x24\x60\x27]+)"|([A-Za-z0-9_./:\\-]+))'
+    if role == "merge":
+        before = r"(?:1|m):(?:1|m)\s+(?:[A-Za-z_]\w*\s+)+using\s+"
+        options = r"(?:\s*,\s*(?:nogen(?:erate)?|gen(?:erate)?\(\w+\)))?"
+    elif role == "append_data":
+        before, options = r"using\s+", ""
+    elif role == "replace_data":
+        before, options = r"(?:using\s+)?", r"(?:\s*,\s*clear)?"
+    elif role == "save_data":
+        before, options = "", r"(?:\s*,\s*replace)?"
+    else:
+        return None
+    pattern = rf"\s*{re.escape(token)}\s+{before}{path}{options}\s*(?://.*)?"
+    match = re.fullmatch(pattern, raw)
+    if not match:
+        return None
+    return match[1] or match[2]
+
+
 def _label_shape(tokens: list[Token]) -> Shape | None:
     """Extract variable targets from label subcommand syntax."""
     if not tokens:
