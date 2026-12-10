@@ -31,7 +31,14 @@ from typing import Any
 
 #: Methods the registry must expose for this adapter to function.
 _REQUIRED_METHODS = ("canonical_command", "is_prefix", "variable_effect", "command_role")
-_SOURCE_DRIVER_MIN_VERSION = (0, 5, 0)
+_SOURCE_DRIVER_MIN_VERSION = (0, 6, 0)
+_REQUIRED_TRACE_ROLES = frozenset({
+    "append_data", "clear_data", "display_format", "drop_listed", "duplicates_subcommand",
+    "group_prefix", "invalidate_saved_paths", "keep_listed", "label_names", "local_macro",
+    "merge", "note_target", "order_columns", "preserve_data", "read_expression", "read_levels",
+    "read_summary", "read_table", "read_varlist", "replace_data", "restore_data", "save_data",
+    "user_written_unmodeled",
+})
 
 _MODULE_NAME = "stata_registry"
 
@@ -74,6 +81,7 @@ class RegistryAdapter:
             self._module_name = _MODULE_NAME
             self._module, self._import_error = _load_module()
         self._missing = self._missing_methods()
+        self._roles_verified = False
 
     # -- introspection -----------------------------------------------------
 
@@ -108,7 +116,7 @@ class RegistryAdapter:
     def describe_issue(self) -> str:
         """Human-readable reason the adapter cannot serve registry lookups."""
         action = (
-            f"install `stata-registry>=0.5.0` compatible with the documented contract "
+            f"install `stata-registry>=0.6.0` compatible with the documented contract "
             f"({', '.join(_REQUIRED_METHODS)})"
         )
         if self._module is None:
@@ -212,13 +220,27 @@ class RegistryAdapter:
 
     def ensure_source_driver(self) -> None:
         """Require the upstream source-driver capability for project tracing."""
-        self._require_source_driver()
+        if self._roles_verified:
+            return
+        module = self._require_source_driver()
         version = self.version()
         if version == "unknown" or not _version_at_least_source_driver(version):
             raise RegistryIncompatibilityError(
                 f"Registry v{version} is too old for project source tracing; "
-                "install `stata-registry>=0.5.0`."
+                "install `stata-registry>=0.6.0`."
             )
+
+        inventory = getattr(module, "available_command_roles", None)
+        if not callable(inventory) or not _REQUIRED_TRACE_ROLES.issubset(inventory()):
+            raise RegistryIncompatibilityError(
+                f"Registry v{version} lacks required tracing roles. Install stata-registry>=0.6.0."
+            )
+        self._roles_verified = True
+
+    def check_installed_registry(self) -> None:
+        """Keep the missing-dictionary diagnostic, but reject incompatible installations."""
+        if self._module is not None:
+            self.ensure_source_driver()
 
     def _require_source_driver(self) -> Any:
         """Return the module or raise for project source-graph operations."""
@@ -241,7 +263,7 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 
 def _version_at_least_source_driver(version: str) -> bool:
-    """Return whether *version* is a released ``0.5.0`` or newer version."""
+    """Return whether *version* is a released ``0.6.0`` or newer version."""
     match = re.match(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$", version)
     if match is None:
         return False

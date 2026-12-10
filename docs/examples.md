@@ -534,6 +534,6 @@ No confirmed statement was found for this variable.
 Always inspect `unresolved_blocks` and `project_diagnostics` before interpreting
 that result as evidence that the variable is absent.
 
-Project tracing requires `stata-registry>=0.5.0` for command roles and source-file support. Until it is published on PyPI, install it separately from the
+Project tracing requires `stata-registry>=0.6.0` for command roles and source-file support. Until it is published on PyPI, install it separately from the
 `stata-command-registry` source repository. The package does not execute Stata
 or make network calls while tracing.

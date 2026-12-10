@@ -136,6 +136,7 @@ def trace(
         lines for ``income``.
     """
     registry = RegistryAdapter()
+    registry.check_installed_registry()
     parser = Parser(registry, include_labels=include_labels)
     graph = parser.parse_graph(str(path))
     result = build_result(graph, variable, follow_parents=follow_parents)
