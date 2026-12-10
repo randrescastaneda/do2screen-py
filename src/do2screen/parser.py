@@ -420,7 +420,7 @@ class Parser:
                 dataset_action=action,
             )
             return
-        shape = grammar.analyze(rest)
+        shape = grammar.label_shape(rest) if effect == "labels" else grammar.analyze(rest)
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
                 parsed,
@@ -466,6 +466,7 @@ class Parser:
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
+                mentions_variables=shape.kind != "label_definition",
             )
             return
         self._apply_attribution(
@@ -528,8 +529,8 @@ class Parser:
             return None
         if effect == "labels":
             if shape.kind == "label" and shape.targets:
-                return [(shape.targets[0], "labelled")], shape.sources
-            if shape.kind == "label":
+                return _pairs(shape.targets, "labelled"), shape.sources
+            if shape.kind == "label_definition":
                 return ([], [])
             return None
         if effect == "restructures":
@@ -693,6 +694,7 @@ class Parser:
         context: dict[str, str],
         *,
         dataset_action: str | None = None,
+        mentions_variables: bool = True,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -718,7 +720,8 @@ class Parser:
                 dataset_action=dataset_action,
                 mentioned_names=(
                     ()
-                    if dataset_action or reason == "unresolved_include" or "include" in context
+                    if not mentions_variables or dataset_action
+                    or reason == "unresolved_include" or "include" in context
                     else grammar.literal_mentions(statement.code)
                 ),
                 statement_text=_statement_text(line_range),

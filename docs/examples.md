@@ -389,7 +389,10 @@ graph, for example when the downstream consumer only needs the source lines.
 
 ## 8. Label Tracking
 
-Include `label variable` events in the trace by enabling the `--labels` flag.
+Use `--labels` to include variable labels and value-label assignments.
+Stata abbreviations such as `la var`, `lab val`, and `lab def` have the same
+meaning as the full forms. A label definition names a label, so its line is
+recorded under `no_variable_attribution` and creates no variable mention.
 
 **Stata code** (`tests/fixtures/labels.do`):
 

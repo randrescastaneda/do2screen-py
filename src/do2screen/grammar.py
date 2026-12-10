@@ -373,17 +373,27 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
     )
 
 
-def _label_shape(tokens: list[Token]) -> Shape | None:
-    """Extract variable targets from label subcommand syntax."""
+def label_shape(code: str) -> Shape:
+    """Read label arguments after the registry has classified the command."""
+    tokens = tokenize(code)
     if not tokens:
-        return None
-    subcommand = tokens[0].text
-    if subcommand in ("variable", "var", "values"):
-        names = _variable_like_sequence(tokens[1:], len(tokens) - 1)
-        return Shape("label", targets=names[:1])
-    if subcommand == "define":
-        return Shape("label", targets=[])
-    return None
+        return Shape("unsupported")
+    word = tokens[0].text
+    args = [token.text for token in tokens[1:_top_level_comma(tokens)]]
+    if len(word) >= 2 and "define".startswith(word):
+        return Shape("label_definition")
+    if len(word) >= 3 and "variable".startswith(word) and len(args) == 1:
+        names = args
+    elif len(word) >= 3 and "values".startswith(word) and args:
+        # A final label name (or dot) is not a dataset variable.
+        if args[-1] != "." and not _IDENT_RE.fullmatch(args[-1]):
+            return Shape("unsupported")
+        names = args[:-1] if len(args) > 1 else args
+    else:
+        return Shape("unsupported")
+    if not all(_IDENT_RE.fullmatch(name) and name not in _SYSTEM_NAMES for name in names):
+        return Shape("unsupported")
+    return Shape("label", targets=names)
 
 
 def grouping_variables(tokens: list[Token]) -> list[str] | None:
@@ -465,11 +475,6 @@ def _analyze_body(tokens: list[Token]) -> Shape:
             sources=sources,
             has_macro=has_macro,
         )
-
-    label = _label_shape(tokens)
-    if label is not None:
-        label.has_macro = has_macro
-        return label
 
     mapping = _mapping_shape(tokens)
     if mapping is not None:
