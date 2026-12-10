@@ -35,7 +35,7 @@ Until `stata-registry` is available on PyPI, install it separately from its
 source repository when full command attribution or project tracing is needed:
 
 ```sh
-python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@16a5d6605d8319b492f5d9bb72f108cbef9876cd"
+python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@0c9e65203ac6f1d54bc9aeab7baa1f53c60d490d"
 ```
 
 The base install remains usable without the registry; commands that cannot be

@@ -392,6 +392,102 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
     )
 
 
+READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
+              "note_target", "display_format"}
+
+
+def read_shape(code: str, role: str) -> Shape:
+    """Extract confirmed inputs, leaving commands with unmodeled options unresolved."""
+    tokens = tokenize(code)
+    if any(is_macro(token.text) for token in tokens):
+        return Shape("macro", has_macro=True)
+    if role == "display_format":
+        names = format_variables(code)
+        return Shape("read", sources=names) if names is not None else Shape("unsupported")
+    if role == "note_target":
+        colon = next((i for i, token in enumerate(tokens) if token.text == ":"), None)
+        if colon is not None:
+            if colon > 1:
+                return Shape("unsupported")
+            tokens = tokens[:colon]
+        elif tokens and "list".startswith(tokens[0].text):
+            tokens = tokens[1:]
+        elif tokens:
+            # Without an explicit list subcommand the first word can also be a note action.
+            return Shape("unsupported")
+        tokens = [t for t in tokens if t.text != "_dta"]
+    if role == "duplicates_subcommand":
+        if not tokens or not "report".startswith(tokens[0].text):
+            return Shape("unsupported")
+        tokens = tokens[1:]
+    comma = _top_level_comma(tokens)
+    options = [token.text for token in tokens[comma + 1:]]
+    # Accept options with known argument roles. In particular, a tabulation
+    # with generate() can create an unknown number of indicator variables.
+    i = 0
+    while i < len(options):
+        if options[i] in ("missing", "detail", "row", "column", "cell", "nolabel", "clean",
+                          "meanonly", "first", "last", "missok"):
+            i += 1
+        elif (role == "read_levels" and "local".startswith(options[i])
+              and i + 3 < len(options) and options[i + 1] == "("
+              and _IDENT_RE.fullmatch(options[i + 2]) and options[i + 3] == ")"):
+            i += 4
+        else:
+            return Shape("unsupported")
+    arguments = tokens[:comma]
+    qualifier = _qualifier_start(arguments)
+    body = arguments[:qualifier]
+    if role != "read_expression" and any(
+        not _IDENT_RE.fullmatch(t.text) or t.text in _SYSTEM_NAMES or t.text == "using"
+        for t in body
+    ):
+        return Shape("unsupported")
+    sources = _variable_like_sequence(body, len(body))
+    conditions = []
+    if qualifier < len(arguments) and arguments[qualifier].text == "if":
+        condition = arguments[qualifier + 1:]
+        conditions = _variable_like_sequence(condition, _qualifier_start(condition))
+    return Shape("read", sources=sources, qualifier_sources=conditions)
+
+
+def format_variables(code: str) -> list[str] | None:
+    """Read literal names around the optional leading or trailing % format."""
+    words = code.split()
+    if words and words[0].startswith("%"):
+        words = words[1:]
+    elif words and words[-1].startswith("%"):
+        words = words[:-1]
+    if any(not _IDENT_RE.fullmatch(word) or word in _SYSTEM_NAMES for word in words):
+        return None
+    return list(dict.fromkeys(words))
+
+
+def dataset_path(raw: str, token: str, role: str) -> str | None:
+    """Read one literal filename in the supported dataset I/O forms.
+
+    Match the whole statement so a macro, selection, option, or second input
+    cannot be mistaken for a complete saved dataset.
+    """
+    path = r'(?:"([^"\x24\x60\x27]+)"|([A-Za-z0-9_./:\\-]+))'
+    if role == "merge":
+        before = r"(?:1|m):(?:1|m)\s+(?:[A-Za-z_]\w*\s+)+using\s+"
+        options = r"(?:\s*,\s*(?:nogen(?:erate)?|gen(?:erate)?\(\w+\)))?"
+    elif role == "append_data":
+        before, options = r"using\s+", ""
+    elif role == "replace_data":
+        before, options = r"(?:using\s+)?", r"(?:\s*,\s*clear)?"
+    elif role == "save_data":
+        before, options = "", r"(?:\s*,\s*replace)?"
+    else:
+        return None
+    pattern = rf"\s*{re.escape(token)}\s+{before}{path}{options}\s*(?://.*)?"
+    match = re.fullmatch(pattern, raw)
+    if not match:
+        return None
+    return match[1] or match[2]
+
+
 def label_shape(code: str) -> Shape:
     """Read label arguments after the registry has classified the command."""
     tokens = tokenize(code)

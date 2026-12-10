@@ -34,9 +34,9 @@ variables:
     create: [28]
     modify: [38, 39, 40, 147]
     label: [66]
-    reference: [75, 78, 125, 148, 156, 226]
+    reference: [75, 78, 125, 148, 156, 179, 181, 226]
     reference_ranges: [[75, 76], [78, 80]]
-    unsupported_reads: [178, 179, 181]
+    unsupported_reads: [178]
     unresolved: [190, 191]
     ancestors: [p301a, p301b]
     must_not_include: [49, 51, 52, 55, 68]
@@ -57,8 +57,7 @@ variables:
   educat4:
     create: [26, 75]
     modify: [78]
-    reference: [226]
-    unsupported_reads: [180]
+    reference: [180, 226]
     ancestors: [educat7, p301a, p301b, age]
     must_not_include: [67]
     notes:
@@ -74,8 +73,8 @@ variables:
     create: [53]
     modify: [58]
     label: [160]
-    reference: [226]
-    unsupported_reads: [178, 179, 181]
+    reference: [179, 181, 226]
+    unsupported_reads: [178]
     unresolved: [190]
     ancestors: [strata]
     note: >

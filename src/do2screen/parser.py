@@ -44,6 +44,7 @@ class ParsedEvent:
     input_roles: dict[str, list[str]] = field(default_factory=dict)
     statement_text: str | None = None
     dataset_action: str | None = None
+    dataset_path: str | None = None
     mentioned_names: tuple[str, ...] = ()
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
@@ -429,6 +430,7 @@ class Parser:
             )
             return
 
+        path = grammar.dataset_path(statement.raw, command_token, role) if role else None
         action = _dataset_action(role, rest)
         if action is not None:
             self._record_unresolved(
@@ -437,9 +439,15 @@ class Parser:
                 "no_variable_attribution" if role == "drop_listed" else "unsupported_effect",
                 {"command": canonical, "effect": effect},
                 dataset_action=action,
+                dataset_path=path,
             )
             return
-        shape = grammar.label_shape(rest) if effect == "labels" else grammar.analyze(rest)
+        if role in grammar.READ_ROLES:
+            shape = grammar.read_shape(rest, role)
+        elif effect == "labels":
+            shape = grammar.label_shape(rest)
+        else:
+            shape = grammar.analyze(rest)
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
                 parsed,
@@ -448,7 +456,19 @@ class Parser:
                 {"enclosing_block": "none"},
             )
             return
-        if effect in _UNSUPPORTED_EFFECTS and not (
+        if role == "user_written_unmodeled":
+            self._record_unresolved(
+                parsed, statement, "unsupported_effect",
+                {"command": canonical, "effect": effect, "origin": "user_written"},
+            )
+            return
+        if role == "label_names" or (role == "local_macro" and shape.literal_varlist):
+            self._record_unresolved(
+                parsed, statement, "no_variable_attribution", {"command": canonical},
+                mentions_variables=False,
+            )
+            return
+        if role not in grammar.READ_ROLES and effect in _UNSUPPORTED_EFFECTS and not (
             effect == "restructures" and role == "merge" and shape.kind == "restructure"
         ):
             self._record_unresolved(
@@ -489,7 +509,9 @@ class Parser:
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
-                mentions_variables=shape.kind != "label_definition",
+                mentions_variables=shape.kind not in ("read", "label_definition"),
+                dataset_action="merge_data" if role == "merge" and path else None,
+                dataset_path=path,
             )
             return
         self._apply_attribution(
@@ -497,13 +519,14 @@ class Parser:
             statement,
             targets,
             input_roles,
+            dataset_path=path,
             dataset_action=(
                 "keep_listed"
                 if role == "keep_listed"
                 and shape.targets
                 and shape.literal_varlist
                 and not shape.restricted
-                else None
+                else "merge_data" if role == "merge" and path else None
             ),
             renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
@@ -518,6 +541,8 @@ class Parser:
         role: str | None,
     ) -> tuple[list[tuple[str, str]], list[str]] | None:
         """Map a registry effect and a generic grammar shape to records."""
+        if role in grammar.READ_ROLES:
+            return ([], shape.sources) if shape.kind == "read" else None
         if effect == "creates":
             if shape.kind == "assignment":
                 return _pairs(shape.targets, "created"), shape.sources
@@ -582,6 +607,7 @@ class Parser:
         renamed_from: dict[str, str],
         reads_previous_value: bool,
         dataset_action: str | None,
+        dataset_path: str | None,
         command: str,
         effect: str,
     ) -> None:
@@ -634,6 +660,7 @@ class Parser:
                 reads_previous_value=reads_previous_value,
                 renamed_from=renamed_from,
                 dataset_action=dataset_action,
+                dataset_path=dataset_path,
             )
         )
 
@@ -719,6 +746,7 @@ class Parser:
         *,
         dataset_action: str | None = None,
         mentions_variables: bool = True,
+        dataset_path: str | None = None,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -742,6 +770,7 @@ class Parser:
                 unresolved=block,
                 kind="unresolved",
                 dataset_action=dataset_action,
+                dataset_path=dataset_path,
                 mentioned_names=(
                     ()
                     if not mentions_variables or dataset_action
@@ -817,6 +846,8 @@ def _pairs(items: list[str], kind: str) -> list[tuple[str, str]]:
 
 
 def _dataset_action(role: str | None, rest: str) -> str | None:
+    if role in ("save_data", "append_data", "invalidate_saved_paths"):
+        return role
     if role == "drop_listed" and rest.strip() == "_all":
         return "replace"
     if role == "replace_data" or (role == "clear_data" and rest.strip() in ("", "all")):
