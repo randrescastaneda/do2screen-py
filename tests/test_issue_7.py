@@ -14,3 +14,14 @@ format y %4.0f
         ("y", "referenced")
     ]
     assert result.provenance_chunk.target_unresolved_mentions == []
+
+
+def test_format_first_with_several_variables_preserves_their_inputs(tmp_path):
+    path = tmp_path / "format.do"
+    path.write_text("gen y = x\nform %9.0g y x\ngen z = y\n")
+    result = trace_files([path], "z")
+    assert [(a.variable, a.kind) for a in result.attributed_ranges if a.range.start_line == 2] == [
+        ("y", "referenced"),
+        ("x", "referenced"),
+    ]
+    assert result.provenance_chunk.statements[-1].inputs[0].definition.start_line == 1

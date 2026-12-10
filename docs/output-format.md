@@ -126,6 +126,9 @@ The kind of attribution recorded for a range:
 
 ---
 
+A literal `format y %4.0f` records a reference to `y` and preserves the line
+that supplied its value. The format can precede or follow the variable list.
+
 ## VariableTrace
 
 Everything the tracer learned about one variable.

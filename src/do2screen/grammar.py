@@ -374,7 +374,7 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
 
 
 READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
-              "note_target"}
+              "note_target", "display_format"}
 
 
 def read_shape(code: str, role: str) -> Shape:
@@ -382,6 +382,9 @@ def read_shape(code: str, role: str) -> Shape:
     tokens = tokenize(code)
     if any(is_macro(token.text) for token in tokens):
         return Shape("macro", has_macro=True)
+    if role == "display_format":
+        names = format_variables(code)
+        return Shape("read", sources=names) if names is not None else Shape("unsupported")
     if role == "note_target":
         colon = next((i for i, token in enumerate(tokens) if token.text == ":"), None)
         if colon is not None:
@@ -427,6 +430,18 @@ def read_shape(code: str, role: str) -> Shape:
         condition = arguments[qualifier + 1:]
         conditions = _variable_like_sequence(condition, _qualifier_start(condition))
     return Shape("read", sources=sources, qualifier_sources=conditions)
+
+
+def format_variables(code: str) -> list[str] | None:
+    """Read literal names around the optional leading or trailing % format."""
+    words = code.split()
+    if words and words[0].startswith("%"):
+        words = words[1:]
+    elif words and words[-1].startswith("%"):
+        words = words[:-1]
+    if any(not _IDENT_RE.fullmatch(word) or word in _SYSTEM_NAMES for word in words):
+        return None
+    return list(dict.fromkeys(words))
 
 
 def _label_shape(tokens: list[Token]) -> Shape | None:
