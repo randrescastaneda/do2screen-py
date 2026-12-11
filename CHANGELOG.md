@@ -1,6 +1,6 @@
 # Changes in do2screen-py
 
-## 1.1.0 (unreleased)
+## 1.1.0 (2026-12-11)
 
 - Read-only commands and display formats now count as references. Their lines can raise coverage and reduce unresolved counts. Short label forms follow the same rules as full forms. Group renames retain the corresponding input for each output.
 - Literal local lists remain visible as possible variable mentions. Known community commands with unmodeled behavior carry `context.origin = "user_written"`.
