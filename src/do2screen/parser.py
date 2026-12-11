@@ -15,12 +15,13 @@ from typing import Any
 from do2screen import grammar
 from do2screen.models import (
     LineRange,
+    ProjectDiagnostic,
     RangeAttribution,
     SourceProvenance,
     UnresolvedBlock,
 )
 from do2screen.registry import RegistryAdapter, RegistryIncompatibilityError
-from do2screen.scanner import read_source, scan
+from do2screen.scanner import decode_source, scan
 from do2screen.statements import Statement, assemble
 
 _MAX_INCLUDE_DEPTH = 64
@@ -43,8 +44,10 @@ class ParsedEvent:
     input_roles: dict[str, list[str]] = field(default_factory=dict)
     statement_text: str | None = None
     dataset_action: str | None = None
+    dataset_file: grammar.DatasetFile | None = None
     mentioned_names: tuple[str, ...] = ()
     reads_previous_value: bool = True
+    renamed_from: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -53,6 +56,7 @@ class ParsedFile:
 
     path: str
     provenance: SourceProvenance
+    diagnostics: list[ProjectDiagnostic] = field(default_factory=list)
     attributions: list[RangeAttribution] = field(default_factory=list)
     lifecycle: dict[str, list[LineRange]] = field(default_factory=dict)
     parents: dict[str, list[str]] = field(default_factory=dict)
@@ -147,8 +151,8 @@ class Parser:
         depth: int = 0,
         recurse_includes: bool = True,
     ) -> ParsedFile:
-        text = read_source(path)
-        scanned = scan(text)
+        decoded = decode_source(path)
+        scanned = scan(decoded.text)
         statements, brace_blocks, _, used_delimit, unterminated_comment = assemble(
             scanned
         )
@@ -157,6 +161,7 @@ class Parser:
         self._active_paths.add(canonical)
         physical_lines = [line.text for line in scanned.lines]
         provenance = SourceProvenance(
+            encoding=decoded.encoding,
             path=norm_path,
             line_count=len(physical_lines),
             used_delimit=used_delimit,
@@ -168,6 +173,21 @@ class Parser:
             executable_lines=scanned.executable_line_numbers(),
             source_lines=physical_lines,
         )
+        if decoded.encoding not in ("utf-8", "utf-8-sig"):
+            message = f"Source decoded as {decoded.encoding}."
+            if decoded.replaced:
+                message += " Undecodable bytes were replaced with U+FFFD."
+            parsed.diagnostics.append(
+                ProjectDiagnostic(
+                    source=norm_path,
+                    code="source_encoding",
+                    message=message,
+                    context={
+                        "encoding": decoded.encoding,
+                        "bytes_replaced": "true" if decoded.replaced else "false",
+                    },
+                )
+            )
         graph.files.append(parsed)
 
         last_line = max(len(physical_lines), 1)
@@ -410,7 +430,11 @@ class Parser:
             )
             return
 
+        file_ref = grammar.dataset_file(statement.raw, command_token, role) if role else None
         action = _dataset_action(role, rest)
+        if action == "save_data" and statement.brace_stack:
+            # The enclosing block may never execute. Its save cannot establish a snapshot.
+            action = "invalidate_saved_paths"
         if action is not None:
             self._record_unresolved(
                 parsed,
@@ -418,9 +442,15 @@ class Parser:
                 "no_variable_attribution" if role == "drop_listed" else "unsupported_effect",
                 {"command": canonical, "effect": effect},
                 dataset_action=action,
+                dataset_file=file_ref,
             )
             return
-        shape = grammar.analyze(rest)
+        if role in grammar.READ_ROLES:
+            shape = grammar.read_shape(rest, role)
+        elif effect == "labels":
+            shape = grammar.label_shape(rest)
+        else:
+            shape = grammar.analyze(rest)
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
                 parsed,
@@ -429,7 +459,19 @@ class Parser:
                 {"enclosing_block": "none"},
             )
             return
-        if effect in _UNSUPPORTED_EFFECTS and not (
+        if role == "user_written_unmodeled":
+            self._record_unresolved(
+                parsed, statement, "unsupported_effect",
+                {"command": canonical, "effect": effect, "origin": "user_written"},
+            )
+            return
+        if role == "label_names" or (role == "local_macro" and shape.literal_varlist):
+            self._record_unresolved(
+                parsed, statement, "no_variable_attribution", {"command": canonical},
+                mentions_variables=role == "local_macro",
+            )
+            return
+        if role not in grammar.READ_ROLES and effect in _UNSUPPORTED_EFFECTS and not (
             effect == "restructures" and role == "merge" and shape.kind == "restructure"
         ):
             self._record_unresolved(
@@ -440,7 +482,11 @@ class Parser:
             )
             return
 
-        dispositions = self._apply_effect(effect, shape, role)
+        renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
+        if renamed_from:
+            dispositions = (_pairs(list(renamed_from), "created"), list(renamed_from.values()))
+        else:
+            dispositions = self._apply_effect(effect, shape, role)
         if dispositions is None:
             self._record_unresolved(
                 parsed,
@@ -466,6 +512,9 @@ class Parser:
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
+                mentions_variables=shape.kind not in ("read", "label_definition"),
+                dataset_action="merge_data" if role == "merge" and file_ref else None,
+                dataset_file=file_ref,
             )
             return
         self._apply_attribution(
@@ -473,14 +522,16 @@ class Parser:
             statement,
             targets,
             input_roles,
+            dataset_file=file_ref,
             dataset_action=(
                 "keep_listed"
                 if role == "keep_listed"
                 and shape.targets
                 and shape.literal_varlist
                 and not shape.restricted
-                else None
+                else "merge_data" if role == "merge" and file_ref else None
             ),
+            renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
             command=canonical,
             effect=effect,
@@ -493,6 +544,8 @@ class Parser:
         role: str | None,
     ) -> tuple[list[tuple[str, str]], list[str]] | None:
         """Map a registry effect and a generic grammar shape to records."""
+        if role in grammar.READ_ROLES:
+            return ([], shape.sources) if shape.kind == "read" else None
         if effect == "creates":
             if shape.kind == "assignment":
                 return _pairs(shape.targets, "created"), shape.sources
@@ -513,10 +566,6 @@ class Parser:
             if shape.kind == "varlist":
                 return _pairs(shape.targets, "modified"), []
             return None
-        if effect == "renames":
-            if shape.kind == "varlist" and len(shape.targets) == 2:
-                return [(shape.targets[1], "created")], [shape.targets[0]]
-            return None
         if effect == "removes":
             if role == "keep_listed" and shape.literal_varlist:
                 return [], shape.targets
@@ -528,8 +577,8 @@ class Parser:
             return None
         if effect == "labels":
             if shape.kind == "label" and shape.targets:
-                return [(shape.targets[0], "labelled")], shape.sources
-            if shape.kind == "label":
+                return _pairs(shape.targets, "labelled"), shape.sources
+            if shape.kind == "label_definition":
                 return ([], [])
             return None
         if effect == "restructures":
@@ -558,8 +607,10 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        renamed_from: dict[str, str],
         reads_previous_value: bool,
         dataset_action: str | None,
+        dataset_file: grammar.DatasetFile | None,
         command: str,
         effect: str,
     ) -> None:
@@ -583,7 +634,9 @@ class Parser:
             )
             if kind != "labelled" or self.include_labels:
                 parsed.lifecycle.setdefault(variable, []).append(line_range)
-            for source in input_roles:
+            for source, roles in input_roles.items():
+                if renamed_from and source != renamed_from[variable] and roles == ["formula"]:
+                    continue
                 if source not in parsed.parents.setdefault(variable, []):
                     parsed.parents[variable].append(source)
         for source in input_roles:
@@ -608,7 +661,9 @@ class Parser:
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
                 reads_previous_value=reads_previous_value,
+                renamed_from=renamed_from,
                 dataset_action=dataset_action,
+                dataset_file=dataset_file,
             )
         )
 
@@ -693,6 +748,8 @@ class Parser:
         context: dict[str, str],
         *,
         dataset_action: str | None = None,
+        mentions_variables: bool = True,
+        dataset_file: grammar.DatasetFile | None = None,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -716,9 +773,11 @@ class Parser:
                 unresolved=block,
                 kind="unresolved",
                 dataset_action=dataset_action,
+                dataset_file=dataset_file,
                 mentioned_names=(
                     ()
-                    if dataset_action or reason == "unresolved_include" or "include" in context
+                    if not mentions_variables or dataset_action
+                    or reason == "unresolved_include" or "include" in context
                     else grammar.literal_mentions(statement.code)
                 ),
                 statement_text=_statement_text(line_range),
@@ -790,6 +849,8 @@ def _pairs(items: list[str], kind: str) -> list[tuple[str, str]]:
 
 
 def _dataset_action(role: str | None, rest: str) -> str | None:
+    if role in ("save_data", "append_data", "invalidate_saved_paths"):
+        return role
     if role == "drop_listed" and rest.strip() == "_all":
         return "replace"
     if role == "replace_data" or (role == "clear_data" and rest.strip() in ("", "all")):

@@ -45,7 +45,7 @@ from do2screen.models import (
 from do2screen.registry import RegistryIncompatibilityError
 from do2screen.trace import trace, trace_directory, trace_files, trace_manifest
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "LifecycleKind",

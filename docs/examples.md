@@ -153,6 +153,11 @@ gen out = new_name * 2
 The rename is tracked through a generic dependency edge: `old_name` is the source
 of the `new_name` definition, without rewriting earlier physical ranges.
 
+For `rename (a b) (c d)`, the trace for `c` follows `a`, and the trace for
+`d` follows `b`. The two pairs share one statement. Both read the old
+names before either new name takes effect. Wildcards, ranges, and rename
+options remain unresolved.
+
 ---
 
 ## 3. Include Graph Traversal
@@ -389,7 +394,10 @@ graph, for example when the downstream consumer only needs the source lines.
 
 ## 8. Label Tracking
 
-Include `label variable` events in the trace by enabling the `--labels` flag.
+Use `--labels` to include variable labels and value-label assignments.
+Stata abbreviations such as `la var`, `lab val`, and `lab def` have the same
+meaning as the full forms. A label definition names a label, so its line is
+recorded under `no_variable_attribution` and creates no variable mention.
 
 **Stata code** (`tests/fixtures/labels.do`):
 
@@ -526,6 +534,6 @@ No confirmed statement was found for this variable.
 Always inspect `unresolved_blocks` and `project_diagnostics` before interpreting
 that result as evidence that the variable is absent.
 
-Project tracing requires `stata-registry>=0.5.0` for command roles and source-file support. Until it is published on PyPI, install it separately from the
+Project tracing requires `stata-registry>=0.6.0` for command roles and source-file support. Until it is published on PyPI, install it separately from the
 `stata-command-registry` source repository. The package does not execute Stata
 or make network calls while tracing.

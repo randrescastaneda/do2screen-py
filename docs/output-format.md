@@ -90,9 +90,11 @@ comment range is included so the consumer can display the comments alongside the
 code.
 
 `source_lines` is inclusive and ordered, so its length is
-`end_line - start_line + 1`. Text is decoded as UTF-8 after removing a leading
-BOM; undecodable bytes use the replacement character. The payload is physical
-line text, not reconstructed statement text and not byte-for-byte source data.
+`end_line - start_line + 1`. A leading UTF-8 byte-order mark is removed. All valid UTF-8
+sequences are preserved. The reader decodes individual invalid bytes with
+Windows-1252. A `source_encoding` diagnostic identifies legacy or mixed
+text, reports any replacement characters introduced for unreadable bytes,
+and accompanies the warning written to standard error.
 
 ---
 
@@ -117,6 +119,15 @@ The kind of attribution recorded for a range:
 | `dropped` | The variable is removed (e.g. `drop x`) |
 | `labelled` | The variable receives a label (e.g. `label variable x "..."`) |
 | `referenced` | The variable is referenced in an expression but not affected; this is a dependency attribution, not a lifecycle event |
+
+A read-only statement with literal variable names can produce `referenced`
+records. For example, `tab y` and `count if y == 1` reference `y`. A
+tabulation that generates new variables and an unmodeled subcommand or option
+remain unresolved. A read with no concrete variable to attribute is recorded
+under `no_variable_attribution`.
+
+A literal `format y %4.0f` records a reference to `y` and preserves the line
+that supplied its value. The format can precede or follow the variable list.
 
 ---
 
@@ -145,6 +156,13 @@ silently dropped.
 | `context` | `dict[str, str]` | Additional parser facts (e.g. include target path) |
 | `statement` | `str \| None` | Raw text of the statement, when available |
 
+A literal `local name words` defines a macro and receives
+`no_variable_attribution`. Names in the list remain possible variable mentions for a later macro or loop.
+The same no-variable reason applies to `numlabel`, which ships with Stata
+and operates on value-label names. For known community commands whose
+arguments are unmodeled, such as `labmask` and `renvars`, the block records
+`unsupported_effect` and `context.origin = "user_written"`.
+
 ### Unresolved Reasons
 
 | Reason | Description |
@@ -169,6 +187,7 @@ Provenance metadata for one traversed source file.
 | `line_count` | `int` | Number of physical lines |
 | `used_delimit` | `bool` | True when the source uses `#delimit ;` anywhere |
 | `traversal_index` | `int` | Ordered index of first physical-source registration (0 = first registered source) |
+| `encoding` | `str \| None` | Encoding used to read this file. Older saved results can omit it. |
 
 ## Project Metadata
 
@@ -240,6 +259,18 @@ outside the supplied code, `unbound` when a known name has no active definition,
 or `unordered` when a possible definition is in another unordered file. If several roots visit the
 same statement with different active values, `candidate_definitions` lists the
 source locations observed in those visits.
+
+When a literal `save` is followed by a plain `use`, `merge ... using`, or
+`append using` of the same filename, `candidate_definitions` can also point
+to values present at the save. These links describe possible inputs. The
+tracer does not inspect the data to decide which observations supplied them.
+Paths are matched as written in execution order. Separate directory roots
+have independent saved-file histories. Literal `keepusing()` lists restrict the imported columns. `keep()` restricts
+which rows can supply values. If only matched rows contribute, a variable
+already known in the master keeps its master definition. With unmatched using
+rows, both files can still supply a possible definition. Macro paths, wildcard
+selections, and unmodeled options do not supply saved-file links. Unobserved
+code that could write a dataset clears the remembered saves in that execution order.
 `dataset_boundary` locates the change of dataset when it limits a link.
 `unresolved_mentions` identifies earlier unresolved code that explicitly names
 the input and may affect its value. An absence of such mentions does not rule

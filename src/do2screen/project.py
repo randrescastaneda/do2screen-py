@@ -138,11 +138,21 @@ class DataState:
     boundary: LineRange | None = None
     mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
 
+    # A dataset operation can provide several plausible earlier value events.
+    candidates: dict[str, tuple[int, ...]] = field(default_factory=dict)
+
+    def origins(self, name: str) -> tuple[int, ...]:
+        binding = self.active.get(name)
+        if binding is not None:
+            return (binding.event_id,)
+        return self.candidates.get(name, ())
+
     def snapshot(self) -> DataState:
         return DataState(
             self.active.copy(),
             self.boundary,
             {name: locations.copy() for name, locations in self.mentions.items()},
+            self.candidates.copy(),
         )
 
 
@@ -321,6 +331,7 @@ def _register_file(project: ProjectGraph, parsed: ParsedFile) -> None:
     if canonical in project.files:
         return
     index = len(project.file_order)
+    project.diagnostics.extend(parsed.diagnostics)
     project.files[canonical] = parsed
     project.file_order[canonical] = index
     project.sources.append(
@@ -368,12 +379,12 @@ def _replay_occurrence(
     active.append(canonical)
     try:
         for event_index, event in enumerate(_ordered_events(parsed.events)):
-            project.execution_events.append(
-                ExecutionEvent(occurrence, event, event_index)
-            )
+            position = len(project.execution_events)
+            execution = ExecutionEvent(occurrence, event, event_index)
+            project.execution_events.append(execution)
             if event.kind != "include":
                 continue
-            _replay_include(
+            resolved = _replay_include(
                 project,
                 parser,
                 cache,
@@ -384,6 +395,10 @@ def _replay_occurrence(
                 event_index=event_index,
                 active=active,
             )
+            if not resolved:
+                project.execution_events[position] = replace(
+                    execution, event=replace(event, dataset_action="invalidate_saved_paths")
+                )
     finally:
         active.pop()
 
@@ -399,7 +414,7 @@ def _replay_include(
     caller_occurrence: SourceOccurrence,
     event_index: int,
     active: list[str],
-) -> None:
+) -> bool:
     target = event.include_target or ""
     caller_range = event.range
     if not target or _contains_include_macro(target):
@@ -410,7 +425,7 @@ def _replay_include(
             reason="macro_or_missing",
             event_index=event_index,
         )
-        return
+        return False
 
     child_path = _canonical(
         target
@@ -425,7 +440,7 @@ def _replay_include(
             reason="cycle",
             event_index=event_index,
         )
-        return
+        return False
     if len(active) >= _MAX_INCLUDE_DEPTH:
         _record_include_terminal(
             project,
@@ -434,7 +449,7 @@ def _replay_include(
             reason="depth_exceeded",
             event_index=event_index,
         )
-        return
+        return False
     if project.mode == "directory" and project.root_path:
         if not _is_within(project.root_path, child_path):
             _record_include_terminal(
@@ -444,7 +459,7 @@ def _replay_include(
                 reason="outside_project",
                 event_index=event_index,
             )
-            return
+            return False
 
     try:
         child = _get_cached_file(parser, cache, child_path)
@@ -457,7 +472,7 @@ def _replay_include(
             error=str(exc),
             event_index=event_index,
         )
-        return
+        return False
 
     _register_file(project, child)
     _persist_file_records(project, child)
@@ -478,6 +493,7 @@ def _replay_include(
         caller_sequence=caller_occurrence.sequence,
         active=active,
     )
+    return True
 
 
 def _ordered_events(events: Iterable[ParsedEvent]) -> list[ParsedEvent]:
@@ -537,6 +553,8 @@ def legacy_derivation(
         occurrence = SourceOccurrence(parsed.path, 0, len(project.occurrences) + 1)
         project.occurrences.append(occurrence)
         for index, event in enumerate(_ordered_events(parsed.events)):
+            if event.kind == "include" and event.include_source is None:
+                event = replace(event, dataset_action="invalidate_saved_paths")
             project.execution_events.append(ExecutionEvent(occurrence, event, index))
             if event.kind == "include" and event.include_source is not None:
                 replay(sources[event.include_source])
@@ -614,20 +632,65 @@ def _build_lineage(
     if not project.ordered:
         state.cross_root_candidates = _build_cross_root_candidate_index(project)
 
+    # Ordered roots share saved files. Unordered roots have independent file histories.
+    files_by_scope: dict[int, dict[str, dict[str, tuple[int, ...]]]] = {}
+    readable_roots = {occurrence.root_order for occurrence in project.occurrences}
+    last_root = -1
     for event_id, execution in enumerate(project.execution_events):
         event = execution.event
         scope = 0 if project.ordered else execution.occurrence.root_order
         dataset = state.datasets.setdefault(scope, DataState())
+        root = execution.occurrence.root_order
+        if project.ordered and root != last_root:
+            if any(i not in readable_roots for i in range(last_root + 1, root)):
+                files_by_scope.pop(scope, None)
+            last_root = root
         action = event.dataset_action
+        if action is None and event.unresolved and event.unresolved.reason in (
+            "unknown_command", "macro_or_loop", "unresolved_include", "unterminated_structure",
+            "unsupported_effect", "unsupported_syntax",
+        ):
+            # Unmodeled code can overwrite a file outside the visible execution stream.
+            action = "invalidate_saved_paths"
         if action:
             saved = state.saved_datasets.setdefault(scope, [])
-            if action == "preserve":
+            files = files_by_scope.setdefault(scope, {})
+            file_ref = event.dataset_file
+            path = file_ref.path if file_ref else None
+            if action == "invalidate_saved_paths":
+                files.clear()
+            elif action == "save_data":
+                if path is None:
+                    files.clear()
+                else:
+                    files[path] = {
+                        name: dataset.origins(name)
+                        for name in dict.fromkeys((*dataset.active, *dataset.candidates))
+                    }
+            elif action in ("merge_data", "append_data"):
+                if file_ref is not None and not file_ref.includes_master_values:
+                    dataset = DataState(boundary=event.range)
+                for name, incoming in files.get(path, {}).items():
+                    if file_ref.keepusing is not None and name not in file_ref.keepusing:
+                        continue
+                    if not file_ref.includes_using_only and (
+                        not file_ref.includes_matches or dataset.origins(name)
+                    ):
+                        # On matched rows the master supplies any overlapping variable.
+                        continue
+                    candidates = (*dataset.origins(name), *incoming)
+                    dataset.candidates[name] = tuple(dict.fromkeys(candidates))
+                    dataset.active.pop(name, None)
+            elif action == "preserve":
                 saved.append(dataset.snapshot())
             elif action == "discard":
                 if saved:
                     saved.pop()
             elif action == "keep_listed":
                 retained = set(event.parent_variables)
+                dataset.candidates = {
+                    key: value for key, value in dataset.candidates.items() if key in retained
+                }
                 dataset.mentions = {
                     key: value for key, value in dataset.mentions.items() if key in retained
                 }
@@ -639,7 +702,7 @@ def _build_lineage(
             elif action == "restore" and saved:
                 dataset = saved.pop()
             else:
-                dataset = DataState(boundary=event.range)
+                dataset = DataState(boundary=event.range, candidates=files.get(path, {}).copy())
             state.datasets[scope] = dataset
         if event.mentioned_names:
             mention = UnresolvedMention(
@@ -673,6 +736,8 @@ def _input_link(
     status = "external"
     if definition is not None:
         status = "located"
+    elif dataset.candidates.get(name):
+        status = "external"
     elif unordered:
         status = "unordered"
     elif unbound and dataset.boundary is None:
@@ -682,6 +747,9 @@ def _input_link(
             variable=name,
             role=role,
             definition=definition.event.range if definition else None,
+            candidate_definitions=[
+                project.execution_events[i].event.range for i in dataset.candidates.get(name, ())
+            ],
             definition_occurrence=(
                 definition.occurrence.sequence if definition and project.ordered else None
             ),
@@ -708,7 +776,7 @@ def _apply_event(
     links: list[InputLink] = []
     for reference in references:
         name = reference.variable
-        unbound = name not in dataset.active and name in state.known_variables
+        unbound = not dataset.origins(name) and name in state.known_variables
         unordered = unbound and bool(state.cross_root_candidates.get((occurrence.root_order, name)))
         if unordered:
             state.unordered_cross_file_references.append((occurrence, reference))
@@ -719,6 +787,12 @@ def _apply_event(
                 _input_link(project, dataset, name, role, unbound=unbound, unordered=unordered)
             )
 
+    # Each pair reads the names as they stood before this statement, even in a swap.
+    prior_bindings = {key: dataset.active.get(key) for key in event.input_roles}
+    for old in event.renamed_from.values():
+        dataset.active.pop(old, None)
+        dataset.candidates.pop(old, None)
+        dataset.mentions.pop(old, None)
     for target in event.attributions:
         kind, name = target.kind, target.variable
         if kind == "referenced" or (kind == "labelled" and not include_labels):
@@ -726,7 +800,13 @@ def _apply_event(
         state.lifecycle_by_variable.setdefault(name, []).append(target.range)
         state.lifecycle_event_ids_by_variable.setdefault(name, []).append(event_id)
         previous = dataset.active.get(name)
-        inputs = list(links)
+        if event.renamed_from:
+            inputs = [
+                link for link in links
+                if link.input.role != "formula" or link.input.variable == event.renamed_from[name]
+            ]
+        else:
+            inputs = list(links)
         if (
             kind == "modified"
             and event.reads_previous_value
@@ -734,6 +814,8 @@ def _apply_event(
         ):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
+        if kind != "labelled":
+            dataset.candidates.pop(name, None)
 
         node = previous.context if previous else None
         if kind == "created" or (kind == "modified" and node is None):
@@ -750,7 +832,7 @@ def _apply_event(
         if node is not None:
             node.lifecycle_ranges.append(target.range)
             for link in inputs:
-                source = dataset.active.get(link.input.variable)
+                source = prior_bindings.get(link.input.variable)
                 if link.input.variable != name:
                     node.add_parent(link.input.variable, source.context.node_id if source else None)
         if kind in ("created", "modified"):
@@ -761,10 +843,6 @@ def _apply_event(
         elif kind == "dropped":
             dataset.mentions.pop(name, None)
             dataset.active.pop(name, None)
-
-    if event.effect == "renames":
-        for reference in references:
-            dataset.active.pop(reference.variable, None)
 
 
 def _add_ordered_diagnostics(
@@ -1057,11 +1135,13 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
             for mention in alternative.unresolved_mentions:
                 if mention not in mentions:
                     mentions.append(mention)
-            if alternative.definition is not None and alternative.definition not in origins:
-                origins.append(alternative.definition)
+            for origin in [alternative.definition, *alternative.candidate_definitions]:
+                if origin is not None and origin not in origins:
+                    origins.append(origin)
         if any(
             item.status != first.status
             or item.definition != first.definition
+            or item.candidate_definitions != first.candidate_definitions
             or item.dataset_boundary != first.dataset_boundary
             for item in alternatives
         ):

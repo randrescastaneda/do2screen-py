@@ -20,6 +20,8 @@ Handled lexical forms:
 
 from __future__ import annotations
 
+import codecs
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -200,20 +202,42 @@ def _scan_line(
     state["mask"] = mask
 
 
-def read_source(path: str | Path) -> str:
-    """Read and decode a source file deterministically.
+@dataclass(frozen=True)
+class DecodedSource:
+    text: str
+    encoding: str
+    replaced: bool = False
 
-    Uses ``utf-8-sig`` (strips a leading Windows BOM) with an ``errors="replace"``
-    policy so undecodable bytes never crash the caller. A diagnostic is written
-    to stderr once when replacement characters were introduced, so the CLI never
-    fails on a malformed file and the caller can still account for the line.
-    """
+
+def decode_source(path: str | Path) -> DecodedSource:
+    """Prefer UTF-8 and use a fixed Windows-1252 fallback for legacy files."""
     raw = Path(path).read_bytes()
-    text = raw.decode("utf-8-sig", errors="replace")
-    if "\ufffd" in text:
-        print(
-            f"do2screen: warning: {path}: undecodable bytes replaced "
-            f"(U+FFFD) while reading",
-            file=sys.stderr,
+    bom = raw.startswith(codecs.BOM_UTF8)
+    encoding = "utf-8-sig" if bom else "utf-8"
+    try:
+        return DecodedSource(raw.decode(encoding), encoding)
+    except UnicodeDecodeError:
+        # Surrogate escapes mark just the invalid bytes, preserving all valid UTF-8.
+        text = raw.decode(encoding, errors="surrogateescape")
+    invalid_bytes = re.compile(r"[\udc80-\udcff]+")
+    valid_text = invalid_bytes.sub("", text)
+    encoding = "mixed-utf-8-windows-1252" if bom or not valid_text.isascii() else "windows-1252"
+    replaced = False
+
+    def decode_legacy_bytes(match: re.Match[str]) -> str:
+        nonlocal replaced
+        span = match.group().encode("utf-8", errors="surrogateescape").decode(
+            "windows-1252", errors="replace"
         )
-    return text
+        replaced |= "\ufffd" in span
+        return span
+
+    text = invalid_bytes.sub(decode_legacy_bytes, text)
+    detail = "; undecodable bytes replaced with U+FFFD" if replaced else ""
+    print(f"do2screen: warning: {path}: decoded as {encoding}{detail}", file=sys.stderr)
+    return DecodedSource(text, encoding, replaced=replaced)
+
+
+def read_source(path: str | Path) -> str:
+    """Return the decoded text for callers that only need the file contents."""
+    return decode_source(path).text

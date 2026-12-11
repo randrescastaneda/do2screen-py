@@ -59,6 +59,7 @@ class SourceProvenance(BaseModel):
     line_count: int
     used_delimit: bool
     traversal_index: int
+    encoding: str | None = None
 
 
 class LineRange(BaseModel):

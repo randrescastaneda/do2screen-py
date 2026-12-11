@@ -146,4 +146,30 @@ def test_old_registry_cannot_silently_link_across_dataset_changes(tmp_path):
     graph = Parser(registry).parse_graph(source)
     assert graph.attributions == []
     assert [block.range.start_line for block in graph.unresolved] == [1, 2, 3]
-    assert all("0.5.0" in block.context["registry_error"] for block in graph.unresolved)
+    assert all("0.6.0" in block.context["registry_error"] for block in graph.unresolved)
+
+
+@pytest.mark.parametrize("mode", ["single", "files"])
+@pytest.mark.parametrize("version,roles,message", [
+    ("0.5.0", None, "too old"),
+    ("0.6.0", frozenset({"read_varlist"}), "lacks required tracing roles"),
+])
+def test_public_traces_refuse_incomplete_dictionary(
+    tmp_path, monkeypatch, mode, version, roles, message
+):
+    from do2screen import trace, trace_files
+
+    class IncompleteRegistry(RegistryWithFault):
+        __version__ = version
+
+        def available_command_roles(self):
+            return roles
+
+    monkeypatch.setattr(registry_module, "_load_module", lambda: (IncompleteRegistry(), None))
+    path = tmp_path / "source.do"
+    path.write_text("format y %4.0f")
+    with pytest.raises(RegistryIncompatibilityError, match=message):
+        if mode == "single":
+            trace(path, "y")
+        else:
+            trace_files([path], "y")

@@ -74,6 +74,7 @@ def build_result(
     coverage = coverage_of(graph)
     lineage_variables = [variable, *ancestors]
 
+    diagnostics = [item for parsed in graph.files for item in parsed.diagnostics]
     return TraceResult(
         variable=variable,
         ranges=list(target_lifecycle),
@@ -83,6 +84,7 @@ def build_result(
         coverage=coverage,
         sources=[f.provenance for f in graph.files],
         source=graph.files[0].provenance if graph.files else _empty_source(graph.root_path),
+        project_diagnostics=diagnostics,
         settings=settings,
         provenance_chunk=build_provenance_chunk(
             variable,
@@ -91,7 +93,7 @@ def build_result(
             ordering="execution",
             include_labels=graph.include_labels,
             unresolved_blocks=graph.unresolved,
-            project_diagnostics=[],
+            project_diagnostics=diagnostics,
             target_mentions=mentions,
         ),
     )
@@ -134,6 +136,7 @@ def trace(
         lines for ``income``.
     """
     registry = RegistryAdapter()
+    registry.check_installed_registry()
     parser = Parser(registry, include_labels=include_labels)
     graph = parser.parse_graph(str(path))
     result = build_result(graph, variable, follow_parents=follow_parents)

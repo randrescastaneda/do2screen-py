@@ -26,7 +26,7 @@ jobs:
       - run: python -m pip install -e ".[test]"
       - run: >-
           python -m pip install
-          "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@16a5d6605d8319b492f5d9bb72f108cbef9876cd"
+          "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@7d3d6a979b73d257f52a8e4fcbaa8fed6b7a20e2"
       - run: python -m pytest
 
   quality:

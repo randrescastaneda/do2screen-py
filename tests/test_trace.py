@@ -256,7 +256,7 @@ def test_source_lines_preserve_semicolon_multiline_range(tmp_path):
 
 def test_source_lines_preserve_replacement_characters(tmp_path, capsys):
     path = tmp_path / "replacement.do"
-    path.write_bytes(b"gen x = 1\n\xffunknown y\n")
+    path.write_bytes(b"gen x = 1\n\x81unknown y\n")
     from do2screen.parser import Parser
     from do2screen.registry import RegistryAdapter
     from do2screen.trace import build_result

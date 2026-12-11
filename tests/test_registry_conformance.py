@@ -29,7 +29,7 @@ def test_registry_installed_and_available():
     adapter = RegistryAdapter()
     assert adapter.available, adapter.describe_issue()
     version = importlib.metadata.version("stata-registry")
-    assert tuple(int(part) for part in version.split(".")[:2]) >= (0, 5)
+    assert tuple(int(part) for part in version.split(".")[:2]) >= (0, 6)
 
 
 @requires_registry

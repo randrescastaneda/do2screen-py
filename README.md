@@ -35,12 +35,12 @@ Until `stata-registry` is available on PyPI, install it separately from its
 source repository when full command attribution or project tracing is needed:
 
 ```sh
-python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@16a5d6605d8319b492f5d9bb72f108cbef9876cd"
+python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@7d3d6a979b73d257f52a8e4fcbaa8fed6b7a20e2"
 ```
 
 The base install remains usable without the registry; commands that cannot be
 resolved are classified as `unknown_command` unresolved blocks rather than
-being dropped. Project APIs require `stata-registry>=0.5.0` with
+being dropped. All tracing entry points reject an incompatible installed dictionary. Project APIs require `stata-registry>=0.6.0` with
 command roles and source-file support and fail explicitly when it is unavailable.
 
 ## Command line
@@ -109,7 +109,8 @@ performs no network calls, randomness, or environment-dependent lookups.
 - `sources` / `source` — provenance (path, line count, `#delimit` usage,
   traversal order) per traversed file.
 - `LineRange.source_lines` — inclusive decoded physical source lines without
-  terminators. UTF-8 BOMs are removed and undecodable bytes use U+FFFD.
+  terminators. The reader tries UTF-8 first, then Windows-1252 for older files.
+  Each source records its encoding. Decoding warnings appear in the trace.
 - `input_mode`, `project_files`, `variable_identities`, and `manifest_path` —
   project metadata, defaulted for legacy results.
 - `project_diagnostics` — non-terminal project uncertainty and input facts;
