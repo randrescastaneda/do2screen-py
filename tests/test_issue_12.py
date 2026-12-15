@@ -4,10 +4,19 @@ from do2screen import trace, trace_files
 from do2screen.provenance import render_markdown
 
 
-@pytest.mark.parametrize("prefix", ["capture", "cap", "capt", "qui cap", "cap noisily"])
-def test_existing_column_can_survive_creation(tmp_path, prefix):
+@pytest.mark.parametrize(
+    "creation",
+    [
+        "capture generate y = .",
+        "cap gen y = .",
+        "capt gen y = .",
+        "qui cap gen y = .",
+        "cap noisily gen y = .",
+    ],
+)
+def test_existing_column_can_survive_creation(tmp_path, creation):
     path = tmp_path / "conditional.do"
-    path.write_text(f'use "in.dta", clear\n{prefix} gen y = .\nreplace y = 0 if y == .\ngen z = y')
+    path.write_text(f'use "in.dta", clear\n{creation}\nreplace y = 0 if y == .\ngen z = y')
     result = trace_files([path], "z")
     creation, change, final = result.provenance_chunk.statements
     assert creation.effects[0].conditional
