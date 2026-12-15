@@ -192,6 +192,11 @@ def _mention_location(mention: UnresolvedMention) -> str:
     if mention.kind:
         detail = _inline(mention.option_name) + " option" if mention.option_name else mention.kind
         location += f" ({detail})"
+    if mention.body_range:
+        action = "read only" if mention.possible_effect == "read_only" else "possible modification"
+        location += f" — {action} at {_location(mention.body_range)}"
+        if mention.condition_inputs:
+            location += " conditioned on " + ", ".join(map(_inline, mention.condition_inputs))
     return location
 
 

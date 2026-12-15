@@ -46,6 +46,7 @@ class ParsedEvent:
     dataset_action: str | None = None
     dataset_file: grammar.DatasetFile | None = None
     mentions: tuple[grammar.Mention, ...] = ()
+    loop_body: LineRange | None = None
     keep_columns: tuple[str, ...] = ()
     conditional_creation: bool = False
     reads_previous_value: bool = True
@@ -207,20 +208,23 @@ class Parser:
             graph.block_comment_unterminated = True
         covered = [(start, end) for start, end, _, _ in claims]
         for start, end, reason, context in claims:
+            members = [s for s in statements if start <= s.start_line <= end]
+            mentions = [item for s in members for item in grammar.literal_mentions(s.code)]
+            loop_body = None
+            if reason == "macro_or_loop" and self.registry.available:
+                linked = self._loop_mentions(statements, members)
+                if linked:
+                    mentions.extend(linked)
+                    body = members[1]
+                    loop_body = self._line_range(parsed, body.start_line, body.end_line, body)
             self._record_range_unresolved(
                 parsed,
                 start_line=start,
                 end_line=end,
                 reason=reason,
                 context=context,
-                mentions=tuple(
-                    dict.fromkeys(
-                        name
-                        for statement in statements
-                        if start <= statement.start_line <= end
-                        for name in grammar.literal_mentions(statement.code)
-                    )
-                ),
+                mentions=tuple(dict.fromkeys(mentions)),
+                loop_body=loop_body,
             )
 
         include_targets: list[tuple[Statement, str, ParsedEvent]] = []
@@ -259,6 +263,61 @@ class Parser:
 
         _normalize_terminal_records(parsed)
         return parsed
+
+    def _loop_mentions(
+        self, statements: list[Statement], members: list[Statement]
+    ) -> list[grammar.Mention]:
+        """Link a simple list loop without expanding or executing its body."""
+        if len(members) != 3 or members[-1].code != "}":
+            return []
+        header, body, _ = members
+        words = header.code.split()
+        if (header.brace_stack or len(words) != 5 or words[2] != "in" or words[4] != "{"
+                or not self.registry.is_control_flow(words[0])):
+            return []
+        # Only trust adjacent, unconditional declarations. Another instruction,
+        # including a source call, could have replaced the local.
+        index = statements.index(header)
+        names = []
+        for declaration in reversed(statements[:index]):
+            token, arguments = grammar.split_command(declaration.code)
+            if not token or self.registry.command_role(token) != "local_macro":
+                break
+            parts = grammar.literal_list(arguments)
+            if declaration.brace_stack or not parts or '"' in declaration.raw:
+                break
+            if words[3] == f"`{parts[0]}'":
+                names = parts[1:]
+                break
+        if not names:
+            return []
+        token, args, _, _ = self._split_command(body.code)
+        canonical = self.registry.canonical_command(token) if token else None
+        if canonical is None:
+            return []
+        iterator = f"`{words[1]}'"
+        arguments = grammar.tokenize(args)
+        if not arguments:
+            return []
+        conditions = ()
+        if (self.registry.variable_effect(canonical) == "modifies"
+                and arguments[0].text == iterator):
+            # Examine the assignment tail only. A composite target or any
+            # other macro makes the effect indeterminate.
+            tail = args[arguments[0].end:]
+            if len(arguments) < 2 or arguments[1].text != "=" or grammar.is_macro(tail):
+                return []
+            effect = "modified"
+            conditions = tuple(grammar.analyze(args).qualifier_sources)
+        elif (canonical == self.registry.canonical_command("confirm")
+              and args.split() == ["variable", iterator]):
+            effect = "read_only"
+        else:
+            return []
+        return [
+            grammar.Mention(name, "loop", possible_effect=effect, conditions=conditions)
+            for name in names
+        ]
 
     def _structure_claims(
         self,
@@ -809,6 +868,7 @@ class Parser:
         context: dict[str, str],
         statement: str | None = None,
         mentions: tuple[grammar.Mention, ...] = (),
+        loop_body: LineRange | None = None,
     ) -> None:
         line_range = self._line_range(parsed, start_line, end_line)
         block = UnresolvedBlock(
@@ -825,6 +885,7 @@ class Parser:
                 unresolved=block,
                 kind="unresolved",
                 mentions=mentions,
+                loop_body=loop_body,
             )
         )
 

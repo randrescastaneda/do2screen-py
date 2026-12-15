@@ -1,0 +1,56 @@
+import pytest
+
+from do2screen import trace_files
+from do2screen.provenance import render_markdown
+
+
+def test_literal_lists_link_checks_and_possible_changes(tmp_path):
+    path = tmp_path / "loops.do"
+    path.write_text("""use "people.dta", clear
+gen y = x + 1
+local check id y z
+foreach v in `check' {
+    confirm variable `v'
+}
+local setmiss y z
+foreach v in `setmiss' {
+    replace `v' = . if age < 5
+}
+gen out = y
+""")
+    result = trace_files([path], "y")
+    mentions = result.provenance_chunk.target_unresolved_mentions
+    assert [m.range.start_line for m in mentions] == [3, 4, 7, 8]
+    check, change = mentions[1::2]
+    assert check.possible_effect == "read_only"
+    assert (change.range.end_line, change.body_range.start_line) == (10, 9)
+    assert change.possible_effect == "modified"
+    assert change.condition_inputs == ["age"]
+    assert "possible modification" in render_markdown(result)
+    assert [
+        b.range.start_line for b in result.unresolved_blocks if b.reason == "macro_or_loop"
+    ] == [
+        4,
+        8,
+    ]
+    final = trace_files([path], "out").provenance_chunk.statements[-1]
+    assert final.inputs[0].unresolved_mentions == mentions
+
+
+@pytest.mark.parametrize(
+    "local", ["local l y\nlocal l z", "local l `other'", "local l y\ninclude a"]
+)
+def test_uncertain_or_replaced_lists_do_not_link_stale_names(tmp_path, local):
+    path = tmp_path / "dynamic.do"
+    path.write_text(f"{local}\nforeach v in `l' {{\nreplace `v' = 0\n}}")
+    result = trace_files([path], "y")
+    assert not any(m.kind == "loop" for m in result.provenance_chunk.target_unresolved_mentions)
+    assert any(b.reason == "macro_or_loop" for b in result.unresolved_blocks)
+
+
+def test_constructed_target_stays_unresolved(tmp_path):
+    path = tmp_path / "dynamic.do"
+    path.write_text("local l y\nforeach v in `l' {\nreplace pre`v' = 0\n}")
+    result = trace_files([path], "prey")
+    assert not result.provenance_chunk.target_unresolved_mentions
+    assert not result.ranges

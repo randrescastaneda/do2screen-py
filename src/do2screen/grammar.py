@@ -276,6 +276,16 @@ class Mention:
     variable: str
     kind: str
     option_name: str | None = None
+    possible_effect: str | None = None
+    conditions: tuple[str, ...] = ()
+
+
+def literal_list(code: str) -> list[str]:
+    """Recognize a plain list of names, without evaluating any expressions."""
+    words = code.split()
+    if all(_IDENT_RE.fullmatch(word) and word not in _SYSTEM_NAMES for word in words):
+        return words
+    return []
 
 
 def literal_mentions(code: str) -> tuple[Mention, ...]:
