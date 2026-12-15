@@ -633,6 +633,9 @@ def label_shape(code: str) -> Shape:
         return Shape("unsupported")
     word = tokens[0].text
     args = [token.text for token in tokens[1:_top_level_comma(tokens)]]
+    if "list".startswith(word) and all(t.text.isidentifier() for t in tokens[1:]):
+        # These names refer to label sets even when a column shares the name.
+        return Shape("read")
     if word == "drop" and args and all(_IDENT_RE.fullmatch(arg) for arg in args):
         return Shape("label_definition", label_drops=tuple(args))
     if len(word) >= 2 and "define".startswith(word):

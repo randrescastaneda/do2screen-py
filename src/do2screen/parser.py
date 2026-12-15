@@ -705,7 +705,7 @@ class Parser:
         if effect == "labels":
             if shape.kind == "label" and shape.targets:
                 return _pairs(shape.targets, "labelled"), shape.sources
-            if shape.kind == "label_definition":
+            if shape.kind in ("label_definition", "read"):
                 return ([], [])
             return None
         if effect == "restructures":
