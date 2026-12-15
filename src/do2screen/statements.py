@@ -172,10 +172,15 @@ def assemble(
         start: int | None = None
         while line_no >= 1:
             idx = by_line.get(line_no)
-            if idx is None or not _is_comment_line(lines[idx]):
+            if idx is None or lines[idx].has_code():
+                break
+            # A closing delimiter belongs to the entire block, including
+            # unmarked prose and blank lines. Reject inline openings as a unit.
+            line_no = lines[idx].block_comment_start or line_no
+            if not _is_comment_line(lines[by_line[line_no]]):
                 break
             if end is None:
-                end = line_no
+                end = lines[idx].line_no
             start = line_no
             line_no -= 1
         return start, end

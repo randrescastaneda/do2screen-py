@@ -39,6 +39,7 @@ class ScannedLine:
     text: str
     code_mask: str
     line_no: int
+    block_comment_start: int | None = None
 
     def has_code(self) -> bool:
         """True when the line contains any non-whitespace code character."""
@@ -75,6 +76,7 @@ def scan(text: str) -> ScanResult:
     for idx, raw in enumerate(text.splitlines(), start=1):
         state = _start_line()
         _scan_line(raw, state, in_block_comment_prev=prev_in_block)
+        continued_from = block_start
         cur_in_block = state["in_block_comment"]
         if cur_in_block and not prev_in_block:
             block_start = idx
@@ -82,7 +84,10 @@ def scan(text: str) -> ScanResult:
             block_start = None
         prev_in_block = cur_in_block
         result.lines.append(
-            ScannedLine(text=raw, code_mask="".join(state["mask"]), line_no=idx)
+            ScannedLine(
+                text=raw, code_mask="".join(state["mask"]), line_no=idx,
+                block_comment_start=continued_from,
+            )
         )
     if prev_in_block:
         result.unterminated_block_comment_start = block_start
