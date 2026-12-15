@@ -14,6 +14,7 @@ from typing import Any
 
 from do2screen import grammar
 from do2screen.models import (
+    LabelDefinition,
     LineRange,
     ProjectDiagnostic,
     RangeAttribution,
@@ -48,6 +49,8 @@ class ParsedEvent:
     mentions: tuple[grammar.Mention, ...] = ()
     loop_body: LineRange | None = None
     keep_columns: tuple[str, ...] = ()
+    label_name: str | None = None
+    label_definition: LabelDefinition | None = None
     row_kind: str | None = None
     conditional_creation: bool = False
     reads_previous_value: bool = True
@@ -587,6 +590,7 @@ class Parser:
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
+                label_name=shape.label_name,
                 mentions_variables=not columns and shape.kind not in ("read", "label_definition"),
                 keep_columns=columns,
                 row_kind=row_kind,
@@ -600,6 +604,7 @@ class Parser:
             targets,
             input_roles,
             dataset_file=file_ref,
+            label_name=shape.label_name,
             keep_columns=columns,
             row_kind=row_kind,
             dataset_action="merge_data" if role == "merge" and file_ref else None,
@@ -680,6 +685,7 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        label_name: str | None,
         row_kind: str | None,
         keep_columns: tuple[str, ...],
         conditional_creation: bool,
@@ -737,6 +743,7 @@ class Parser:
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
                 keep_columns=keep_columns,
+                label_name=label_name,
                 row_kind=row_kind,
                 conditional_creation=conditional_creation,
                 reads_previous_value=reads_previous_value,
@@ -831,6 +838,7 @@ class Parser:
         *,
         dataset_action: str | None = None,
         mentions_variables: bool = True,
+        label_name: str | None = None,
         keep_columns: tuple[str, ...] = (),
         row_kind: str | None = None,
         dataset_file: grammar.DatasetFile | None = None,
@@ -860,6 +868,10 @@ class Parser:
                 dataset_file=dataset_file,
                 keep_columns=keep_columns,
                 row_kind=row_kind,
+                label_name=label_name,
+                label_definition=(
+                    _label_definition(statement, line_range) if label_name else None
+                ),
                 mentions=(
                     ()
                     if not mentions_variables or dataset_action
@@ -934,6 +946,52 @@ class Parser:
 
 def _pairs(items: list[str], kind: str) -> list[tuple[str, str]]:
     return [(item, kind) for item in items]
+
+
+def _label_definition(statement: Statement, location: LineRange) -> LabelDefinition:
+    """Read literal code/text pairs using the scanner to exclude commented text."""
+    raw, mask = statement.raw, statement.raw_mask
+    pairs = {}
+    index = 0
+    while index < len(raw):
+        if mask[index] == "C" or raw[index].isspace():
+            index += 1
+            continue
+        if raw.startswith("//", index):
+            break
+        if raw.startswith("/*", index):
+            close = raw.find("*/", index + 2)
+            if close < 0:
+                break
+            index = close + 2
+            continue
+        compound = raw.startswith('`"', index)
+        if raw[index] != '"' and not compound:
+            index += 1
+            continue
+        start = index + (2 if compound else 1)
+        end_quote = "\"'" if compound else '"'
+        close = raw.find(end_quote, start)
+        if close < 0:
+            break
+        text = raw[start:close]
+        end = index
+        while end and raw[end - 1].isspace():
+            end -= 1
+        begin = end
+        while begin and not raw[begin - 1].isspace():
+            begin -= 1
+        code = raw[begin:end]
+        if grammar.is_label_code(code) and "`" not in text and "$" not in text:
+            pairs[code] = text
+        index = close + len(end_quote)
+    mode = "define"
+    _, comma, options = statement.code.partition(",")
+    if comma:
+        for option in options.split():
+            if option in ("modify", "add", "replace"):
+                mode = option
+    return LabelDefinition(range=location, mode=mode, pairs=pairs)
 
 
 def _dataset_action(role: str | None, rest: str) -> str | None:

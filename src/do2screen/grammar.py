@@ -182,6 +182,7 @@ class Shape:
     group_sources: list[str] = field(default_factory=list)
     restricted: bool = False
     literal_varlist: bool = False
+    label_name: str | None = None
 
 
 def rename_pairs(code: str) -> dict[str, str]:
@@ -623,7 +624,9 @@ def label_shape(code: str) -> Shape:
     word = tokens[0].text
     args = [token.text for token in tokens[1:_top_level_comma(tokens)]]
     if len(word) >= 2 and "define".startswith(word):
-        return Shape("label_definition")
+        name = args[0] if args and _IDENT_RE.fullmatch(args[0]) else None
+        return Shape("label_definition", label_name=name)
+    label_name = None
     if len(word) >= 3 and "variable".startswith(word) and len(args) == 1:
         names = args
     elif len(word) >= 3 and "values".startswith(word) and args:
@@ -631,11 +634,12 @@ def label_shape(code: str) -> Shape:
         if args[-1] != "." and not _IDENT_RE.fullmatch(args[-1]):
             return Shape("unsupported")
         names = args[:-1] if len(args) > 1 else args
+        label_name = args[-1] if len(args) > 1 else "."
     else:
         return Shape("unsupported")
     if not all(_IDENT_RE.fullmatch(name) and name not in _SYSTEM_NAMES for name in names):
         return Shape("unsupported")
-    return Shape("label", targets=names)
+    return Shape("label", targets=names, label_name=label_name)
 
 
 def grouping_variables(tokens: list[Token]) -> list[str] | None:
@@ -759,3 +763,8 @@ def split_command(code: str) -> tuple[str | None, str]:
     cmd = tokens[0].text
     rest = code[tokens[0].end :].lstrip()
     return cmd, rest
+
+
+def is_label_code(word: str) -> bool:
+    """Value labels use integer codes or a Stata missing value."""
+    return bool(re.fullmatch(r"-?[0-9]+|\.[a-z]?", word))

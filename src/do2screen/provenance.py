@@ -23,6 +23,7 @@ from do2screen.models import (
     TraceResult,
     UnresolvedBlock,
     UnresolvedMention,
+    ValueLabel,
     VariableEffect,
     VariableProvenanceChunk,
 )
@@ -53,6 +54,7 @@ def build_provenance_chunk(
     project_diagnostics: Iterable[ProjectDiagnostic],
     target_mentions: Iterable[UnresolvedMention] = (),
     row_events: Iterable[RowEvent] = (),
+    value_labels: Iterable[ValueLabel] = (),
 ) -> VariableProvenanceChunk:
     """Build one deterministic chunk from already-selected parser events.
 
@@ -111,6 +113,7 @@ def build_provenance_chunk(
         project_diagnostics=list(project_diagnostics),
         target_unresolved_mentions=list(target_mentions),
         row_events=list(row_events),
+        value_labels=list(value_labels),
     )
 
 
@@ -251,6 +254,18 @@ def render_markdown(result: TraceResult) -> str:
         elif statement.inputs is None:
             lines.extend(["", "This saved step has no input information."])
         lines.append("")
+    if chunk.value_labels:
+        lines.extend(["", "## Value labels", ""])
+        for label in chunk.value_labels:
+            lines.append(
+                f"- {_inline(label.variable)} uses {_inline(label.name)} "
+                f"at {_location(label.range)}"
+            )
+            for definition in label.definitions:
+                detail = f"  - {definition.mode} at {_location(definition.range)}"
+                for code, text in definition.pairs.items():
+                    detail += f" · {_inline(code)} = {_inline(text)}"
+                lines.append(detail)
     if chunk.row_events:
         lines.extend(["", "## Row filters", ""])
         for row in chunk.row_events:

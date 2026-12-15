@@ -18,6 +18,7 @@ from fnmatch import fnmatchcase
 
 from do2screen.ingest import IngestionSpec
 from do2screen.models import (
+    LabelDefinition,
     LineRange,
     ProjectDiagnostic,
     RangeAttribution,
@@ -28,6 +29,7 @@ from do2screen.models import (
     TraceSettings,
     UnresolvedBlock,
     UnresolvedMention,
+    ValueLabel,
     VariableContext,
     VariableIdentity,
     VariableProvenanceChunk,
@@ -146,6 +148,8 @@ class DataState:
     candidates: dict[str, tuple[int, ...]] = field(default_factory=dict)
     row_ids: list[int] = field(default_factory=list)
     saved_target: bool = False
+    definitions: dict[str, list[LabelDefinition]] = field(default_factory=dict)
+    labels: dict[str, ValueLabel] = field(default_factory=dict)
 
     def origins(self, name: str) -> tuple[int, ...]:
         binding = self.active.get(name)
@@ -155,13 +159,15 @@ class DataState:
 
     def snapshot(self) -> DataState:
         return DataState(
-            self.active.copy(),
-            self.boundary,
-            self.opened,
-            {name: locations.copy() for name, locations in self.mentions.items()},
-            self.candidates.copy(),
-            self.row_ids.copy(),
-            self.saved_target,
+            active=self.active.copy(),
+            boundary=self.boundary,
+            opened=self.opened,
+            mentions={name: locations.copy() for name, locations in self.mentions.items()},
+            candidates=self.candidates.copy(),
+            row_ids=self.row_ids.copy(),
+            saved_target=self.saved_target,
+            definitions=self.definitions.copy(),
+            labels=self.labels.copy(),
         )
 
 
@@ -170,10 +176,12 @@ class InputLink:
     input: StatementInput
     value_event: int | None
     label_event: int | None
+    value_label: ValueLabel | None = None
 
 
 @dataclass
 class _LineageState:
+    target_labels: dict[int, ValueLabel] = field(default_factory=dict)
     row_ids: set[int] = field(default_factory=set)
     nodes: list[DefinitionNode] = field(default_factory=list)
     by_variable: dict[str, list[DefinitionNode]] = field(default_factory=dict)
@@ -581,7 +589,9 @@ def legacy_derivation(
 def _chunk(
     project: ProjectGraph, state: _LineageState, variable: str, settings: TraceSettings
 ) -> VariableProvenanceChunk:
-    ancestors, events = _select_derivation(project, state, variable, settings.follow_parents)
+    ancestors, events, labels = _select_derivation(
+        project, state, variable, settings.follow_parents
+    )
     rows = []
     for event_id in sorted(state.row_ids):
         execution = project.execution_events[event_id]
@@ -604,6 +614,7 @@ def _chunk(
         project_diagnostics=project.diagnostics,
         target_mentions=state.target_mentions.get(variable, []),
         row_events=rows,
+        value_labels=labels,
     )
 
 
@@ -734,7 +745,7 @@ def _build_lineage(
         if event.row_kind:
             dataset.row_ids.append(event_id)
         if event.keep_columns and "_all" not in event.keep_columns:
-            for inventory in (dataset.active, dataset.candidates, dataset.mentions):
+            for inventory in (dataset.active, dataset.candidates, dataset.mentions, dataset.labels):
                 for name in list(inventory):
                     if not any(fnmatchcase(name, pattern) for pattern in event.keep_columns):
                         del inventory[name]
@@ -750,8 +761,13 @@ def _build_lineage(
             )
             dataset.mentions.setdefault(position.variable, []).append(mention)
             state.target_mentions.setdefault(position.variable, []).append(mention)
+        if include_labels and event.label_definition:
+            _define_labels(project, state, dataset, execution, target)
         if event.kind == "records" and event.attributions:
             _apply_event(state, project, event_id, dataset, include_labels)
+            if event.label_name and target in dataset.labels:
+                if any(a.variable == target and a.kind == "labelled" for a in event.attributions):
+                    state.target_labels[event_id] = dataset.labels[target]
             binding = dataset.active.get(target)
             if binding and binding.event_id == event_id:
                 state.row_ids.update(dataset.row_ids)
@@ -767,6 +783,33 @@ def _build_lineage(
     else:
         _add_unordered_diagnostics(project, state)
     return state
+
+
+def _define_labels(
+    project: ProjectGraph,
+    state: _LineageState,
+    dataset: DataState,
+    execution: ExecutionEvent,
+    target: str,
+) -> None:
+    """Keep definitions local to this dataset, including edits after attachment."""
+    event = execution.event
+    name = event.label_name
+    assert name and event.label_definition
+    occurrence = execution.occurrence.sequence if project.ordered else None
+    definition = event.label_definition.model_copy(update={"occurrence_sequence": occurrence})
+    earlier = dataset.definitions.get(name, []) if definition.mode in ("add", "modify") else []
+    definitions = [*earlier, definition]
+    dataset.definitions[name] = definitions
+    for variable, label in dataset.labels.items():
+        if label.name != name:
+            continue
+        updated = label.model_copy(update={"definitions": definitions})
+        dataset.labels[variable] = updated
+        if variable == target and state.target_labels:
+            latest = next(reversed(state.target_labels))
+            if state.target_labels[latest] == label:
+                state.target_labels[latest] = updated
 
 
 def _input_link(
@@ -806,6 +849,7 @@ def _input_link(
         ),
         binding.event_id if binding else None,
         binding.label_event if binding else None,
+        dataset.labels.get(name),
     )
 
 
@@ -840,10 +884,22 @@ def _apply_event(
         dataset.active.pop(old, None)
         dataset.candidates.pop(old, None)
         dataset.mentions.pop(old, None)
+        dataset.labels.pop(old, None)
     for target in event.attributions:
         kind, name = target.kind, target.variable
         if kind == "referenced" or (kind == "labelled" and not include_labels):
             continue
+        if kind == "labelled" and event.label_name:
+            if event.label_name == ".":
+                dataset.labels.pop(name, None)
+            else:
+                dataset.labels[name] = ValueLabel(
+                    variable=name, name=event.label_name, range=target.range,
+                    definitions=dataset.definitions.get(event.label_name, []),
+                    occurrence_sequence=occurrence.sequence if project.ordered else None,
+                )
+        elif kind == "dropped" or (kind == "created" and not event.conditional_creation):
+            dataset.labels.pop(name, None)
         state.lifecycle_by_variable.setdefault(name, []).append(target.range)
         state.lifecycle_event_ids_by_variable.setdefault(name, []).append(event_id)
         previous = dataset.active.get(name)
@@ -1083,9 +1139,10 @@ def _select_derivation(
     state: _LineageState,
     variable: str,
     follow_parents: bool,
-) -> tuple[list[str], list[ProvenanceEvent]]:
+) -> tuple[list[str], list[ProvenanceEvent], list[ValueLabel]]:
     """Walk backward from every target event through time-bound value inputs."""
     ancestors: list[str] = []
+    labels = list(state.target_labels.values())
     seen_names = {variable}
     selected: dict[int, set[str]] = {}
     roots = state.lifecycle_event_ids_by_variable.get(variable, [])
@@ -1106,11 +1163,14 @@ def _select_derivation(
                 continue
             if link.input.status == "unbound" and project.mode != "legacy":
                 continue
+            label = link.value_label
+            if label and label.variable != variable and label not in labels:
+                labels.append(label)
             if link.label_event is not None:
                 selected.setdefault(link.label_event, set()).add(link.input.variable)
             pending.append((link.input.variable, link.value_event))
 
-    return ancestors, _project_provenance_events(project, state, selected)
+    return ancestors, _project_provenance_events(project, state, selected), labels
 
 
 def _project_provenance_events(

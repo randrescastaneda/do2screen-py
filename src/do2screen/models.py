@@ -240,6 +240,29 @@ class ProvenanceStatement(BaseModel):
     statement_text: str | None = None
 
 
+class LabelDefinition(BaseModel):
+    """One source definition. String keys preserve Stata codes such as .a."""
+
+    model_config = ConfigDict(frozen=True)
+
+    range: LineRange
+    mode: Literal["define", "add", "modify", "replace"]
+    pairs: dict[str, str] = Field(default_factory=dict)
+    occurrence_sequence: int | None = None
+
+
+class ValueLabel(BaseModel):
+    """A label set attached to one variable and the definitions supplying it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    variable: str
+    name: str
+    range: LineRange
+    definitions: list[LabelDefinition] = Field(default_factory=list)
+    occurrence_sequence: int | None = None
+
+
 class RowEvent(BaseModel):
     """A restriction on the observations available in the target dataset."""
 
@@ -267,6 +290,7 @@ class VariableProvenanceChunk(BaseModel):
     statements: list[ProvenanceStatement] = Field(default_factory=list)
     text: str = ""
     lineage_variables_without_ranges: list[str] = Field(default_factory=list)
+    value_labels: list[ValueLabel] = Field(default_factory=list)
     row_events: list[RowEvent] = Field(default_factory=list)
     target_unresolved_mentions: list[UnresolvedMention] = Field(default_factory=list)
     standalone_execution: Literal["not_assessed"] = "not_assessed"
