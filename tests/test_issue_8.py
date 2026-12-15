@@ -1,7 +1,7 @@
 from do2screen import trace_files
 
 
-def test_issue_8_example(tmp_path):
+def test_issue_8_example(tmp_path, registry):
     source = r"""use "survey.dta", clear
 gen y = x + 1
 numlabel ylab, mask(#.) add
@@ -18,12 +18,14 @@ keep `keepvars'
     assert blocks[7].reason == "macro_or_loop"
     # numlabel ships with Stata and operates on label names.
     assert blocks[3].reason == "no_variable_attribution"
-    assert [m.range.start_line for m in result.provenance_chunk.target_unresolved_mentions] == [
-        4,
-        5,
-        6,
-    ]
-    for line in (4, 5):
+    unsupported = [4, 5]
+    if registry.command_role("renvars") == "paired_rename":
+        assert 5 not in blocks
+        assert trace_files([path], "z").ancestors == ["y", "x"]
+        unsupported = [4]
+    mentions = result.provenance_chunk.target_unresolved_mentions
+    assert [m.range.start_line for m in mentions] == [*unsupported, 6]
+    for line in unsupported:
         assert blocks[line].reason == "unsupported_effect"
         assert blocks[line].context["origin"] == "user_written"
 

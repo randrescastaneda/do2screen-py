@@ -198,6 +198,18 @@ def rename_pairs(code: str) -> dict[str, str]:
         old, new = tokens[1:end], tokens[end + 2:-1]
     else:
         return {}
+    return _literal_pairs(old, new)
+
+
+def paired_rename(code: str) -> dict[str, str]:
+    """Match two explicit lists separated by one slash, in either direction."""
+    parts = re.split(r"[/\\]", code)
+    if len(parts) != 2:
+        return {}
+    return _literal_pairs(parts[0].split(), parts[1].split())
+
+
+def _literal_pairs(old: list[str], new: list[str]) -> dict[str, str]:
     if not old or len(old) != len(new) or len(set(old)) != len(old) or len(set(new)) != len(new):
         return {}
     if any(not _IDENT_RE.fullmatch(name) or name in _SYSTEM_NAMES for name in old + new):
@@ -485,7 +497,8 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
 
 
 READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
-              "note_target", "display_format", "read_summary", "read_table", "order_columns"}
+              "note_target", "display_format", "read_summary", "read_table", "order_columns",
+              "sort_rows"}
 
 
 def read_shape(code: str, role: str) -> Shape:
@@ -493,6 +506,12 @@ def read_shape(code: str, role: str) -> Shape:
     tokens = tokenize(code)
     if any(is_macro(token.text) for token in tokens):
         return Shape("macro", has_macro=True)
+    if role == "sort_rows":
+        body, comma, options = code.partition(",")
+        names = literal_list(body)
+        if not names or "if" in names or "in" in names or (comma and options.strip() != "stable"):
+            return Shape("unsupported")
+        return Shape("read", sources=names)
     if role == "display_format":
         names = format_variables(code)
         return Shape("read", sources=names) if names is not None else Shape("unsupported")

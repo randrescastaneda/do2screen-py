@@ -568,7 +568,12 @@ class Parser:
                 row_kind=row_kind,
             )
             return
-        if role == "user_written_unmodeled":
+        renamed_from = {}
+        if role == "paired_rename" and effect == "renames" and not captured:
+            # Quoted text is masked in rest. Reject it before checking list lengths.
+            if '"' not in statement.uncommented:
+                renamed_from = grammar.paired_rename(rest)
+        if role == "user_written_unmodeled" or (role == "paired_rename" and not renamed_from):
             self._record_unresolved(
                 parsed, statement, "unsupported_effect",
                 {"command": canonical, "effect": effect, "origin": "user_written"},
@@ -591,7 +596,8 @@ class Parser:
             )
             return
 
-        renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
+        if effect == "renames" and not renamed_from:
+            renamed_from = grammar.rename_pairs(rest)
         columns = grammar.keep_columns(rest) if role == "keep_listed" else ()
         ranges = grammar.range_columns(rest) if role == "keep_listed" and not columns else ()
         if ranges:
