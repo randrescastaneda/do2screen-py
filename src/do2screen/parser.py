@@ -306,8 +306,18 @@ class Parser:
             return []
         header, body, _ = members
         words = [item.text for item in grammar.tokenize(header.code)]
-        if (header.brace_stack or len(words) != 5 or words[2] != "in" or words[4] != "{"
-                or not self.registry.is_control_flow(words[0])):
+        if (header.brace_stack or len(words) not in (5, 6) or words[-1] != "{"
+                or not self.registry.is_control_flow(words[0]) or '"' in header.uncommented):
+            return []
+        if len(words) == 5 and words[2] == "in":
+            list_reference = words[3]
+        elif len(words) == 6 and words[2] == "of" and words[4].isidentifier():
+            # The list type selects an existing local without expanding its name.
+            kind = self.registry.canonical_command(words[3])
+            if not kind or self.registry.command_role(kind) != "local_macro":
+                return []
+            list_reference = f"`{words[4]}'"
+        else:
             return []
         # Only trust adjacent, unconditional declarations. Another instruction,
         # including a source call, could have replaced the local.
@@ -321,7 +331,7 @@ class Parser:
             parts = grammar.literal_list(arguments)
             if declaration.brace_stack or not parts or '"' in declaration.uncommented:
                 break
-            if words[3] == f"`{parts[0]}'":
+            if list_reference == f"`{parts[0]}'":
                 names = parts[1:]
                 break
         if not names:

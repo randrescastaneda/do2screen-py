@@ -92,3 +92,32 @@ def test_loop_opening_brace_can_touch_the_list(tmp_path):
     assert loop.possible_effect == "modified"
     assert loop.condition_inputs == ["flag"]
     assert not trace_files([path], "col").provenance_chunk.target_unresolved_mentions
+
+
+@pytest.mark.parametrize("specifier", ["global names", "varlist names", 'local "names"'])
+def test_other_list_sources_do_not_use_local_values(tmp_path, specifier):
+    path = tmp_path / "other.do"
+    path.write_text(f"local names y z\nforeach v of {specifier} {{\nreplace `v' = 1\n}}")
+    result = trace_files([path], "y")
+    assert not any(m.kind == "loop" for m in result.provenance_chunk.target_unresolved_mentions)
+    assert any(b.reason == "macro_or_loop" for b in result.unresolved_blocks)
+
+
+def test_named_local_reads_the_last_adjacent_declaration(tmp_path):
+    path = tmp_path / "named.do"
+    path.write_text("""local names y
+local names z
+foreach v of local names{
+    replace `v' = 0 if flag
+}
+gen out = z
+""")
+    result = trace_files([path], "out")
+    (step,) = result.provenance_chunk.statements
+    declaration, loop = step.inputs[0].unresolved_mentions
+    assert declaration.range.start_line == 2
+    assert loop.body_range.start_line == 4
+    assert loop.possible_effect == "modified"
+    assert loop.condition_inputs == ["flag"]
+    old = trace_files([path], "y").provenance_chunk
+    assert not any(m.kind == "loop" for m in old.target_unresolved_mentions)

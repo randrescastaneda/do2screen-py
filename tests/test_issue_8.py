@@ -38,4 +38,9 @@ def test_local_list_preserves_a_target_mention_for_later_loop(tmp_path):
         1: "no_variable_attribution",
         2: "macro_or_loop",
     }
-    assert [m.range.start_line for m in result.provenance_chunk.target_unresolved_mentions] == [1]
+    declaration, loop = result.provenance_chunk.target_unresolved_mentions
+    assert declaration.range.start_line == 1
+    assert declaration.possible_effect == "read_only"
+    assert (loop.range.start_line, loop.range.end_line) == (2, 4)
+    assert loop.possible_effect == "modified"
+    assert not result.ranges
