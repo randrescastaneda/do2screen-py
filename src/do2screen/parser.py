@@ -48,6 +48,7 @@ class ParsedEvent:
     mentions: tuple[grammar.Mention, ...] = ()
     loop_body: LineRange | None = None
     keep_columns: tuple[str, ...] = ()
+    row_kind: str | None = None
     conditional_creation: bool = False
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
@@ -575,6 +576,11 @@ class Parser:
                 roles = input_roles.setdefault(name, [])
                 if input_role not in roles:
                     roles.append(input_role)
+        row_kind = None
+        if role in ("keep_listed", "drop_listed") and shape.restricted and not shape.targets:
+            row_kind = f"{canonical} {grammar.tokenize(rest)[0].text}"
+        elif role == "merge" and file_ref and file_ref.kept_rows:
+            row_kind = f"{canonical} keep({' '.join(file_ref.kept_rows)})"
         if not targets and not input_roles:
             self._record_unresolved(
                 parsed,
@@ -583,6 +589,7 @@ class Parser:
                 {"command": canonical},
                 mentions_variables=not columns and shape.kind not in ("read", "label_definition"),
                 keep_columns=columns,
+                row_kind=row_kind,
                 dataset_action="merge_data" if role == "merge" and file_ref else None,
                 dataset_file=file_ref,
             )
@@ -594,6 +601,7 @@ class Parser:
             input_roles,
             dataset_file=file_ref,
             keep_columns=columns,
+            row_kind=row_kind,
             dataset_action="merge_data" if role == "merge" and file_ref else None,
             conditional_creation=captured and effect == "creates",
             renamed_from=renamed_from,
@@ -672,6 +680,7 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        row_kind: str | None,
         keep_columns: tuple[str, ...],
         conditional_creation: bool,
         renamed_from: dict[str, str],
@@ -728,6 +737,7 @@ class Parser:
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
                 keep_columns=keep_columns,
+                row_kind=row_kind,
                 conditional_creation=conditional_creation,
                 reads_previous_value=reads_previous_value,
                 renamed_from=renamed_from,
@@ -822,6 +832,7 @@ class Parser:
         dataset_action: str | None = None,
         mentions_variables: bool = True,
         keep_columns: tuple[str, ...] = (),
+        row_kind: str | None = None,
         dataset_file: grammar.DatasetFile | None = None,
     ) -> None:
         line_range = self._line_range(
@@ -848,6 +859,7 @@ class Parser:
                 dataset_action=dataset_action,
                 dataset_file=dataset_file,
                 keep_columns=keep_columns,
+                row_kind=row_kind,
                 mentions=(
                     ()
                     if not mentions_variables or dataset_action

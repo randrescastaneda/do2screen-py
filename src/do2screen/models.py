@@ -240,6 +240,17 @@ class ProvenanceStatement(BaseModel):
     statement_text: str | None = None
 
 
+class RowEvent(BaseModel):
+    """A restriction on the observations available in the target dataset."""
+
+    model_config = ConfigDict(frozen=True)
+
+    range: LineRange
+    kind: str
+    condition_inputs: list[str] = Field(default_factory=list)
+    occurrence_sequence: int | None = None
+
+
 class VariableProvenanceChunk(BaseModel):
     """Human-auditable lifecycle slice for one requested variable.
 
@@ -256,6 +267,7 @@ class VariableProvenanceChunk(BaseModel):
     statements: list[ProvenanceStatement] = Field(default_factory=list)
     text: str = ""
     lineage_variables_without_ranges: list[str] = Field(default_factory=list)
+    row_events: list[RowEvent] = Field(default_factory=list)
     target_unresolved_mentions: list[UnresolvedMention] = Field(default_factory=list)
     standalone_execution: Literal["not_assessed"] = "not_assessed"
     unresolved_blocks: list[UnresolvedBlock] = Field(default_factory=list)

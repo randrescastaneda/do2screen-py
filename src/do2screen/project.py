@@ -21,6 +21,7 @@ from do2screen.models import (
     LineRange,
     ProjectDiagnostic,
     RangeAttribution,
+    RowEvent,
     SourceProvenance,
     StatementInput,
     TraceResult,
@@ -29,6 +30,7 @@ from do2screen.models import (
     UnresolvedMention,
     VariableContext,
     VariableIdentity,
+    VariableProvenanceChunk,
 )
 from do2screen.parser import ParsedEvent, ParsedFile, ParsedGraph, Parser
 from do2screen.provenance import ProvenanceEvent, build_provenance_chunk
@@ -142,6 +144,8 @@ class DataState:
 
     # A dataset operation can provide several plausible earlier value events.
     candidates: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    row_ids: list[int] = field(default_factory=list)
+    saved_target: bool = False
 
     def origins(self, name: str) -> tuple[int, ...]:
         binding = self.active.get(name)
@@ -156,6 +160,8 @@ class DataState:
             self.opened,
             {name: locations.copy() for name, locations in self.mentions.items()},
             self.candidates.copy(),
+            self.row_ids.copy(),
+            self.saved_target,
         )
 
 
@@ -168,6 +174,7 @@ class InputLink:
 
 @dataclass
 class _LineageState:
+    row_ids: set[int] = field(default_factory=set)
     nodes: list[DefinitionNode] = field(default_factory=list)
     by_variable: dict[str, list[DefinitionNode]] = field(default_factory=dict)
     lifecycle_by_variable: dict[str, list[LineRange]] = field(default_factory=dict)
@@ -547,7 +554,7 @@ def legacy_derivation(
     graph: ParsedGraph,
     variable: str,
     follow_parents: bool,
-) -> tuple[list[str], list[ProvenanceEvent], TraceSettings, list[UnresolvedMention]]:
+) -> tuple[VariableProvenanceChunk, TraceSettings]:
     """Use the same time-bound links while preserving single-file include traversal."""
     project = ProjectGraph(root_path=graph.root_path, mode="legacy", ordered=True)
     sources = {_canonical(parsed.path): parsed for parsed in graph.files}
@@ -564,10 +571,40 @@ def legacy_derivation(
 
     if graph.files:
         replay(graph.files[0])
-    state = _build_lineage(project, include_labels=graph.include_labels)
-    names, events = _select_derivation(project, state, variable, follow_parents)
+    project.unresolved = graph.unresolved
+    project.diagnostics = [item for parsed in graph.files for item in parsed.diagnostics]
+    state = _build_lineage(project, variable, include_labels=graph.include_labels)
     settings = _settings(graph.registry_version, follow_parents, graph.include_labels)
-    return names, events, settings, state.target_mentions.get(variable, [])
+    return _chunk(project, state, variable, settings), settings
+
+
+def _chunk(
+    project: ProjectGraph, state: _LineageState, variable: str, settings: TraceSettings
+) -> VariableProvenanceChunk:
+    ancestors, events = _select_derivation(project, state, variable, settings.follow_parents)
+    rows = []
+    for event_id in sorted(state.row_ids):
+        execution = project.execution_events[event_id]
+        event = execution.event
+        rows.append(RowEvent(
+            range=event.range,
+            kind=event.row_kind,
+            occurrence_sequence=execution.occurrence.sequence if project.ordered else None,
+            condition_inputs=[
+                name for name, roles in event.input_roles.items() if "condition" in roles
+            ],
+        ))
+    return build_provenance_chunk(
+        variable,
+        [variable, *ancestors],
+        events,
+        ordering="execution" if project.ordered else "per_source",
+        include_labels=settings.include_labels,
+        unresolved_blocks=project.unresolved,
+        project_diagnostics=project.diagnostics,
+        target_mentions=state.target_mentions.get(variable, []),
+        row_events=rows,
+    )
 
 
 def _build_project_result(
@@ -577,14 +614,14 @@ def _build_project_result(
     follow_parents: bool,
     include_labels: bool,
 ) -> TraceResult:
-    state = _build_lineage(project, include_labels=include_labels)
-    ancestors, events = _select_derivation(project, state, variable, follow_parents)
+    state = _build_lineage(project, variable, include_labels=include_labels)
+    settings = _settings(project.registry_version, follow_parents, include_labels)
+    chunk = _chunk(project, state, variable, settings)
     first_source = _project_source(project)
-    lineage_variables = [variable, *ancestors]
     return TraceResult(
         variable=variable,
         ranges=list(state.lifecycle_by_variable.get(variable, [])),
-        ancestors=ancestors,
+        ancestors=chunk.lineage_variables[1:],
         attributed_ranges=list(project.attributions),
         unresolved_blocks=list(project.unresolved),
         coverage=coverage_of_project(project),
@@ -593,19 +630,10 @@ def _build_project_result(
         input_mode=project.mode,
         project_files=project.project_files,
         variable_identities=_identities(state, project),
-        settings=_settings(project.registry_version, follow_parents, include_labels),
+        settings=settings,
         manifest_path=project.manifest_path,
         project_diagnostics=list(project.diagnostics),
-        provenance_chunk=build_provenance_chunk(
-            variable,
-            lineage_variables,
-            events,
-            ordering="execution" if project.ordered else "per_source",
-            include_labels=include_labels,
-            unresolved_blocks=project.unresolved,
-            project_diagnostics=project.diagnostics,
-            target_mentions=state.target_mentions.get(variable, []),
-        ),
+        provenance_chunk=chunk,
     )
 
 
@@ -622,6 +650,7 @@ def _settings(registry_version: str, follow_parents: bool, include_labels: bool)
 
 def _build_lineage(
     project: ProjectGraph,
+    target: str,
     *,
     include_labels: bool,
 ) -> _LineageState:
@@ -663,6 +692,9 @@ def _build_lineage(
             if action == "invalidate_saved_paths":
                 files.clear()
             elif action == "save_data":
+                if target in dataset.active:
+                    state.row_ids.update(dataset.row_ids)
+                    dataset.saved_target = True
                 if path is None:
                     files.clear()
                 else:
@@ -699,6 +731,8 @@ def _build_lineage(
                     candidates=files.get(path, {}).copy(),
                 )
             state.datasets[scope] = dataset
+        if event.row_kind:
+            dataset.row_ids.append(event_id)
         if event.keep_columns and "_all" not in event.keep_columns:
             for inventory in (dataset.active, dataset.candidates, dataset.mentions):
                 for name in list(inventory):
@@ -718,7 +752,16 @@ def _build_lineage(
             state.target_mentions.setdefault(position.variable, []).append(mention)
         if event.kind == "records" and event.attributions:
             _apply_event(state, project, event_id, dataset, include_labels)
+            binding = dataset.active.get(target)
+            if binding and binding.event_id == event_id:
+                state.row_ids.update(dataset.row_ids)
+                dataset.saved_target = False
 
+    for dataset in state.datasets.values():
+        if target in dataset.active and not dataset.saved_target:
+            state.row_ids.update(dataset.row_ids)
+    if project.mode == "legacy":
+        return state
     if project.ordered:
         _add_ordered_diagnostics(project, state)
     else:

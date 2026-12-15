@@ -551,12 +551,14 @@ class DatasetFile:
     includes_using_only: bool = True
     includes_matches: bool = True
     includes_master_values: bool = True
+    kept_rows: tuple[str, ...] = ()
 
 
 def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
     """Accept only options whose effect on the incoming columns and rows is known."""
     columns = None
     results = {"1", "2", "3"}
+    kept_rows = ()
     keep_codes = {"master": "1", "masters": "1", "using": "2", "usings": "2",
                   "match": "3", "matches": "3", "matched": "3"}
     seen = set()
@@ -572,6 +574,7 @@ def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
         if name == "keepusing" and words and all(_IDENT_RE.fullmatch(w) for w in words):
             columns = frozenset(keys + words)
         elif name == "keep" and words:
+            kept_rows = tuple(words)
             results = {keep_codes.get(w, w) for w in words}
             if not results <= {"1", "2", "3"}:
                 return None
@@ -583,7 +586,7 @@ def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
             return None
         options = options[option.end():].lstrip()
     return DatasetFile(
-        path, keepusing=columns, includes_using_only="2" in results,
+        path, kept_rows=kept_rows, keepusing=columns, includes_using_only="2" in results,
         includes_matches="3" in results, includes_master_values=bool(results & {"1", "3"}),
     )
 

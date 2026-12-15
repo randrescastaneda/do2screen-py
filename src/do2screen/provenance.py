@@ -18,6 +18,7 @@ from do2screen.models import (
     ProvenanceOrdering,
     ProvenanceStatement,
     RangeAttribution,
+    RowEvent,
     StatementInput,
     TraceResult,
     UnresolvedBlock,
@@ -51,6 +52,7 @@ def build_provenance_chunk(
     unresolved_blocks: Iterable[UnresolvedBlock],
     project_diagnostics: Iterable[ProjectDiagnostic],
     target_mentions: Iterable[UnresolvedMention] = (),
+    row_events: Iterable[RowEvent] = (),
 ) -> VariableProvenanceChunk:
     """Build one deterministic chunk from already-selected parser events.
 
@@ -108,6 +110,7 @@ def build_provenance_chunk(
         unresolved_blocks=list(unresolved_blocks),
         project_diagnostics=list(project_diagnostics),
         target_unresolved_mentions=list(target_mentions),
+        row_events=list(row_events),
     )
 
 
@@ -248,6 +251,13 @@ def render_markdown(result: TraceResult) -> str:
         elif statement.inputs is None:
             lines.extend(["", "This saved step has no input information."])
         lines.append("")
+    if chunk.row_events:
+        lines.extend(["", "## Row filters", ""])
+        for row in chunk.row_events:
+            detail = f"- {_inline(row.kind)} at {_location(row.range)}"
+            if row.condition_inputs:
+                detail += " using " + ", ".join(map(_inline, row.condition_inputs))
+            lines.append(detail)
     lines.extend(["", "## File-wide context", ""])
     context_records = _context_markdown(chunk)
     if context_records:
