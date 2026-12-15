@@ -196,6 +196,7 @@ class VariableEffect(BaseModel):
 
     variable: str
     kind: LifecycleKind
+    conditional: bool = False
 
 
 class UnresolvedMention(BaseModel):

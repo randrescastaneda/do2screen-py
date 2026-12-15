@@ -38,6 +38,7 @@ class ProvenanceEvent:
     occurrence_sequence: int | None = None
     inputs: tuple[StatementInput, ...] | None = None
     statement_text: str | None = None
+    conditional_creation: bool = False
 
 
 def build_provenance_chunk(
@@ -80,6 +81,7 @@ def build_provenance_chunk(
                 VariableEffect(
                     variable=attribution.variable,
                     kind=cast(LifecycleKind, kind),
+                    conditional=event.conditional_creation and kind == "created",
                 )
             )
             variables_with_ranges.add(attribution.variable)
@@ -226,6 +228,8 @@ def render_markdown(result: TraceResult) -> str:
         lines.extend([f"### {effects}", "", f"Source {_location(statement.range)}"])
         if statement.occurrence_sequence is not None:
             lines[-1] += f" (occurrence {statement.occurrence_sequence})"
+        if any(effect.conditional for effect in statement.effects):
+            lines.extend(["", "Creation is conditional. An existing value may have been kept."])
         code = _statement_code(statement)
         if code:
             fence = _fence_for([code])

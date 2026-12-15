@@ -169,6 +169,11 @@ class RegistryAdapter:
                 f"Registry prefix lookup failed for {token!r}: {exc}"
             ) from exc
 
+    def suppresses_errors(self, prefix: str) -> bool:
+        """Compare registry identities so all registered prefix spellings work."""
+        canonical = self.canonical_command(prefix)
+        return canonical is not None and canonical == self.canonical_command("capture")
+
     def command_role(self, command: str) -> str | None:
         """Return optional upstream details about which variables a command affects."""
         module = self._require()

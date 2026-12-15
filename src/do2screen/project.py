@@ -136,6 +136,7 @@ class ValueBinding:
 class DataState:
     active: dict[str, ValueBinding] = field(default_factory=dict)
     boundary: LineRange | None = None
+    opened: bool = False
     mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
 
     # A dataset operation can provide several plausible earlier value events.
@@ -151,6 +152,7 @@ class DataState:
         return DataState(
             self.active.copy(),
             self.boundary,
+            self.opened,
             {name: locations.copy() for name, locations in self.mentions.items()},
             self.candidates.copy(),
         )
@@ -702,7 +704,10 @@ def _build_lineage(
             elif action == "restore" and saved:
                 dataset = saved.pop()
             else:
-                dataset = DataState(boundary=event.range, candidates=files.get(path, {}).copy())
+                dataset = DataState(
+                    boundary=event.range, opened=action == "open_data",
+                    candidates=files.get(path, {}).copy(),
+                )
             state.datasets[scope] = dataset
         if event.mentioned_names:
             mention = UnresolvedMention(
@@ -812,6 +817,8 @@ def _apply_event(
             and event.reads_previous_value
             and not any(link.input.variable == name for link in inputs)
         ):
+            inputs.append(_input_link(project, dataset, name, "previous_value"))
+        if event.conditional_creation and (dataset.opened or dataset.origins(name)):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
         if kind != "labelled":
@@ -1091,6 +1098,7 @@ def _project_provenance_events(
                         for link in state.links.get((event_id, item.variable), [])
                     ),
                     statement_text=execution.event.statement_text,
+                    conditional_creation=execution.event.conditional_creation,
                     occurrence_sequence=(
                         execution.occurrence.sequence if project.ordered else None
                     ),

@@ -46,6 +46,7 @@ class ParsedEvent:
     dataset_action: str | None = None
     dataset_file: grammar.DatasetFile | None = None
     mentioned_names: tuple[str, ...] = ()
+    conditional_creation: bool = False
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
 
@@ -373,7 +374,7 @@ class Parser:
             )
             return
         try:
-            command_token, rest, groups = self._split_command(statement.code)
+            command_token, rest, groups, captured = self._split_command(statement.code)
             if command_token is None:
                 self._record_unresolved(
                     parsed,
@@ -531,6 +532,7 @@ class Parser:
                 and not shape.restricted
                 else "merge_data" if role == "merge" and file_ref else None
             ),
+            conditional_creation=captured and effect == "creates",
             renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
             command=canonical,
@@ -607,6 +609,7 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        conditional_creation: bool,
         renamed_from: dict[str, str],
         reads_previous_value: bool,
         dataset_action: str | None,
@@ -660,6 +663,7 @@ class Parser:
                 parent_variables=list(input_roles),
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
+                conditional_creation=conditional_creation,
                 reads_previous_value=reads_previous_value,
                 renamed_from=renamed_from,
                 dataset_action=dataset_action,
@@ -709,15 +713,16 @@ class Parser:
                     return text[index + 1 : close]
                 return text[index + 1 :]
             index += 1
-        _, rest, _ = self._split_command(statement.code)
+        _, rest, _, _ = self._split_command(statement.code)
         if rest.strip():
             return rest.strip().split(None, 1)[0].rstrip(",")
         return None
 
-    def _split_command(self, code: str) -> tuple[str | None, str, list[str]]:
+    def _split_command(self, code: str) -> tuple[str | None, str, list[str], bool]:
         """Remove registry prefixes while retaining variables that define groups."""
         tokens = grammar.tokenize(code)
         groups: list[str] = []
+        captured = False
         index = 0
         while index < len(tokens):
             token = tokens[index].text
@@ -727,18 +732,20 @@ class Parser:
             if not self.registry.is_prefix(token):
                 break
             index += 1
+            if self.registry.suppresses_errors(token):
+                captured = True
             if self.registry.command_role(token) == "group_prefix":
                 colon = next((i for i in range(index, len(tokens)) if tokens[i].text == ":"), None)
                 if colon is None:
-                    return None, "", []
+                    return None, "", [], False
                 grouping_names = grammar.grouping_variables(tokens[index:colon])
                 if grouping_names is None:
-                    return None, "", []
+                    return None, "", [], False
                 groups.extend(grouping_names)
                 index = colon + 1
         if index >= len(tokens):
-            return None, "", []
-        return tokens[index].text, code[tokens[index].end :].lstrip(), groups
+            return None, "", [], False
+        return tokens[index].text, code[tokens[index].end :].lstrip(), groups, captured
 
     def _record_unresolved(
         self,
@@ -853,7 +860,9 @@ def _dataset_action(role: str | None, rest: str) -> str | None:
         return role
     if role == "drop_listed" and rest.strip() == "_all":
         return "replace"
-    if role == "replace_data" or (role == "clear_data" and rest.strip() in ("", "all")):
+    if role == "replace_data":
+        return "open_data"
+    if role == "clear_data" and rest.strip() in ("", "all"):
         return "replace"
     if role == "preserve_data" and not rest.strip():
         return "preserve"
