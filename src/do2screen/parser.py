@@ -287,7 +287,7 @@ class Parser:
                     )
                 if self.registry.is_confirmation(canonical) and args.startswith("variable "):
                     return grammar.literal_mentions(args)
-                words = args.split()
+                words = [item.text for item in grammar.tokenize(args)]
                 if (self.registry.is_control_flow(token) and len(words) >= 3
                         and words[1] in ("in", "of") and words[-1] == "{"):
                     # The first name is a loop counter, not a column.
@@ -304,7 +304,7 @@ class Parser:
         if len(members) != 3 or members[-1].code != "}":
             return []
         header, body, _ = members
-        words = header.code.split()
+        words = [item.text for item in grammar.tokenize(header.code)]
         if (header.brace_stack or len(words) != 5 or words[2] != "in" or words[4] != "{"
                 or not self.registry.is_control_flow(words[0])):
             return []

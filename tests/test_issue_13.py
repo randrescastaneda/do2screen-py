@@ -82,3 +82,13 @@ gen out = y
     report = render_markdown(trace_files([path], "out"))
     assert "Read-only mentions" in report
     assert "may affect its value" not in report
+
+
+def test_loop_opening_brace_can_touch_the_list(tmp_path):
+    path = tmp_path / "compact.do"
+    path.write_text("local cols x y\nforeach col in `cols'{\nreplace `col' = . if flag\n}")
+    declaration, loop = trace_files([path], "y").provenance_chunk.target_unresolved_mentions
+    assert declaration.range.start_line == 1
+    assert loop.possible_effect == "modified"
+    assert loop.condition_inputs == ["flag"]
+    assert not trace_files([path], "col").provenance_chunk.target_unresolved_mentions
