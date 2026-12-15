@@ -293,7 +293,9 @@ A creation under `capture` has `effect.conditional = True`. For example, after
 `use "in.dta"`, `cap gen y = .` may leave an existing `y` untouched. Look for
 a `previous_value` input. Its `dataset_boundary` points to the load when the
 column could have come from the file. A known earlier definition or a saved
-candidate is retained when available. No data are opened to test existence.
+candidate is retained when available. When the name already has an active
+definition, later uses still point to it. The conditional attempt remains
+visible when tracing the name itself. No data are opened to test existence.
 
 Each unresolved mention can carry a `kind`. A name may occur in the variable
 list (`varlist`), a `condition`, a `weight`, or an `option`. In `order(id y)`,
@@ -304,7 +306,9 @@ effect of a user-written command.
 A column selection such as `keep id v1* y` references the literal names and
 retains known columns matching the patterns. A list containing only patterns
 still has a `no_variable_attribution` record to account for its source line.
-The tracer never enumerates the columns of an external dataset.
+The tracer never enumerates the columns of an external dataset. Under
+`capture`, a missing name can cancel a selection. The tracer reports
+`conditional_column_selection` and preserves the possible earlier values.
 
 A simple loop can have a `loop` mention with `body_range`, `possible_effect`,
 and `condition_inputs`. For example, given the following code, the mention
@@ -327,7 +331,8 @@ nested loops, and constructed names remain unresolved.
 
 `row_events` records each restriction's `range`, `kind`, `condition_inputs`,
 and file occurrence. It covers `keep` and `drop` with `if` or `in`, plus
-supported literal merges with a `keep()` option. Filters are collected at
+supported merges with a literal `keep()` option. A file path can be unknown
+while the filter is still visible. Filters are collected at
 target creation, modification and save, or from the final unsaved dataset.
 Restoring a preserved dataset also restores its filter history. The filter
 variables do not become calculation inputs simply because they select rows.
@@ -337,7 +342,10 @@ label set `name`, assignment `range`, and `definitions`. Each definition
 has its own source range, editing mode and literal `pairs`. Codes are strings
 so that values such as `.a` survive. Read definitions in order. A replacement
 starts a new set, while `add` and `modify` retain the earlier evidence.
-Inputs carry the definitions visible at their use. A definition with no
+Inputs carry the definitions visible at their use. Renames keep an attached
+set, and a known save and reload restore the saved definitions. Dropping a
+definition can leave its name attached with no known pairs. Literal text may
+be a single word or a quoted string. A definition with no
 attachment still appears in the file inventory. Label names never become
 calculation inputs. The tracer does not evaluate macros in label text or
 read label definitions from data files.
