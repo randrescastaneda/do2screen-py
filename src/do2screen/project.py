@@ -544,7 +544,9 @@ def _ordered_events(events: Iterable[ParsedEvent]) -> list[ParsedEvent]:
     """Return events in physical order while preserving same-range order."""
     return sorted(
         events,
-        key=lambda event: (event.range.start_line, event.range.end_line),
+        key=lambda event: (
+            event.range.start_line, event.range.start_column or 1, event.range.end_line
+        ),
     )
 
 

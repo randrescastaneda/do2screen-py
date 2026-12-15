@@ -212,7 +212,10 @@ def paired_rename(code: str) -> dict[str, str]:
 def _literal_pairs(old: list[str], new: list[str]) -> dict[str, str]:
     if not old or len(old) != len(new) or len(set(old)) != len(old) or len(set(new)) != len(new):
         return {}
-    if any(not _IDENT_RE.fullmatch(name) or name in _SYSTEM_NAMES for name in old + new):
+    if any(
+        len(name) > 32 or not _IDENT_RE.fullmatch(name) or name in _SYSTEM_NAMES
+        for name in old + new
+    ):
         return {}
     return dict(zip(new, old))
 
@@ -509,7 +512,9 @@ def read_shape(code: str, role: str) -> Shape:
     if role == "sort_rows":
         body, comma, options = code.partition(",")
         names = literal_list(body)
-        if not names or "if" in names or "in" in names or (comma and options.strip() != "stable"):
+        if not names or any(len(name) > 32 or name in ("if", "in") for name in names):
+            return Shape("unsupported")
+        if comma and options.strip() != "stable":
             return Shape("unsupported")
         return Shape("read", sources=names)
     if role == "display_format":
@@ -669,7 +674,7 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
         if match:
             keys = literal_list(match["keys"])
             if not keys or len(set(keys)) != len(keys) or any(
-                key in ("using", "if", "in") for key in keys
+                len(key) > 32 or key in ("using", "if", "in") for key in keys
             ):
                 return None
             return DatasetFile(match["quoted"] or match["bare"], legacy_keys=tuple(keys))

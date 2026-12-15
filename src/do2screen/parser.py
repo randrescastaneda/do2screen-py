@@ -23,7 +23,10 @@ from do2screen.models import (
 )
 from do2screen.registry import RegistryAdapter, RegistryIncompatibilityError
 from do2screen.scanner import decode_source, scan
-from do2screen.statements import Statement, assemble
+from do2screen.statements import BraceBlock, Statement, assemble
+
+_Position = tuple[int, int]  # one-based physical line and column
+_Claim = tuple[_Position, _Position, str, dict[str, str]]
 
 _MAX_INCLUDE_DEPTH = 64
 _UNSUPPORTED_EFFECTS = ("none", "restructures")
@@ -208,13 +211,13 @@ class Parser:
             statements,
             brace_blocks,
             unterminated_comment,
-            last_line,
+            (last_line, max(1, len(physical_lines[-1])) if physical_lines else 1),
         )
         if unterminated_comment is not None:
             graph.block_comment_unterminated = True
         covered = [(start, end) for start, end, _, _ in claims]
         for start, end, reason, context in claims:
-            members = [s for s in statements if start <= s.start_line <= end]
+            members = [s for s in statements if start <= (s.start_line, s.start_column) <= end]
             mentions = [item for s in members for item in self._mentions(s.code)]
             loop_body = None
             if reason == "macro_or_loop" and self.registry.available:
@@ -225,8 +228,8 @@ class Parser:
                     loop_body = self._line_range(parsed, body.start_line, body.end_line, body)
             self._record_range_unresolved(
                 parsed,
-                start_line=start,
-                end_line=end,
+                start=start,
+                end=end,
                 reason=reason,
                 context=context,
                 mentions=tuple(dict.fromkeys(mentions)),
@@ -368,47 +371,29 @@ class Parser:
     def _structure_claims(
         self,
         statements: list[Statement],
-        brace_blocks: list[Any],
+        brace_blocks: list[BraceBlock],
         unterminated_comment: int | None,
-        last_line: int,
-    ) -> list[tuple[int, int, str, dict[str, str]]]:
-        claims: list[tuple[int, int, str, dict[str, str]]] = []
+        last: _Position,
+    ) -> list[_Claim]:
+        # Adjacent statements may share either edge of a semicolon-delimited block.
+        claims: list[_Claim] = []
         for block in brace_blocks:
-            if block.end_line is None:
+            start = (block.start_line, block.start_column)
+            if block.end_line is None or block.end_column is None:
+                claims.append((start, last, "unterminated_structure", {"structure": "brace_block"}))
                 continue
-            members = [
-                statement
-                for statement in statements
-                if block.start_line <= statement.start_line <= block.end_line
-            ]
-            if any(self._contains_macro(statement.code) for statement in members):
-                claims.append(
-                    (
-                        block.start_line,
-                        block.end_line,
-                        "macro_or_loop",
-                        {"enclosing_block": f"{block.start_line}-{block.end_line}"},
-                    )
-                )
-        for block in brace_blocks:
-            if block.end_line is None:
-                claims.append(
-                    (
-                        block.start_line,
-                        max(block.start_line, last_line),
-                        "unterminated_structure",
-                        {"structure": "brace_block"},
-                    )
-                )
+            end = (block.end_line, block.end_column)
+            if any(
+                start <= (s.start_line, s.start_column) <= end and self._contains_macro(s.code)
+                for s in statements
+            ):
+                context = {"enclosing_block": f"{block.start_line}-{block.end_line}"}
+                claims.append((start, end, "macro_or_loop", context))
         if unterminated_comment is not None:
-            claims.append(
-                (
-                    unterminated_comment,
-                    last_line,
-                    "unterminated_structure",
-                    {"structure": "block_comment"},
-                )
-            )
+            claims.append((
+                (unterminated_comment, 1), last,
+                "unterminated_structure", {"structure": "block_comment"},
+            ))
         return _merge_claims(claims)
 
     def _traverse_includes(
@@ -562,6 +547,8 @@ class Parser:
             shape = grammar.Shape(
                 "restructure", targets=["_merge"], sources=list(file_ref.legacy_keys)
             )
+        elif role == "sort_rows" and '"' in statement.uncommented:
+            shape = grammar.Shape("unsupported")
         elif role in grammar.READ_ROLES:
             shape = grammar.read_shape(rest, role)
         elif effect == "labels":
@@ -971,15 +958,19 @@ class Parser:
         self,
         parsed: ParsedFile,
         *,
-        start_line: int,
-        end_line: int,
+        start: _Position,
+        end: _Position,
         reason: str,
         context: dict[str, str],
         statement: str | None = None,
         mentions: tuple[grammar.Mention, ...] = (),
         loop_body: LineRange | None = None,
     ) -> None:
-        line_range = self._line_range(parsed, start_line, end_line)
+        start_line, start_column = start
+        end_line, end_column = end
+        line_range = self._line_range(parsed, start_line, end_line).model_copy(
+            update={"start_column": start_column, "end_column": end_column}
+        )
         block = UnresolvedBlock(
             range=line_range,
             reason=reason,  # type: ignore[arg-type]
@@ -1070,18 +1061,19 @@ def _statement_text(line_range: LineRange) -> str:
 
 def _statement_overlaps(
     statement: Statement,
-    intervals: list[tuple[int, int]],
+    intervals: list[tuple[_Position, _Position]],
 ) -> bool:
     return any(
-        statement.start_line <= end and statement.end_line >= start
+        (statement.start_line, statement.start_column) <= end
+        and (statement.end_line, statement.end_column) >= start
         for start, end in intervals
     )
 
 
 def _merge_claims(
-    claims: list[tuple[int, int, str, dict[str, str]]]
-) -> list[tuple[int, int, str, dict[str, str]]]:
-    merged: list[tuple[int, int, str, dict[str, str]]] = []
+    claims: list[_Claim]
+) -> list[_Claim]:
+    merged: list[_Claim] = []
     for claim in sorted(claims, key=lambda value: (value[0], value[1])):
         if not merged or claim[0] > merged[-1][1]:
             merged.append(claim)

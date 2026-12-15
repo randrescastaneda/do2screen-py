@@ -56,3 +56,16 @@ def test_sort_only_reads_named_columns(tmp_path, registry):
         ("id", "referenced"), ("t", "referenced"),
     ]
     assert not report.ranges
+
+
+@pytest.mark.parametrize("command", [
+    "renvars a b / x " + "y" * 33,
+    "renvars a " + "b" * 33 + " / x y",
+    'sort "a" b', 'sort b, stable "x"', "sort b " + "c" * 33,
+])
+def test_invalid_arguments_do_not_establish_a_partial_result(tmp_path, command):
+    path = tmp_path / "invalid.do"
+    path.write_text(command)
+    result = trace_files([path], "b")
+    assert not result.attributed_ranges
+    assert len(result.unresolved_blocks) == 1

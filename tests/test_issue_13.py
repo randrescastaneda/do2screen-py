@@ -121,3 +121,23 @@ gen out = z
     assert loop.condition_inputs == ["flag"]
     old = trace_files([path], "y").provenance_chunk
     assert not any(m.kind == "loop" for m in old.target_unresolved_mentions)
+
+
+def test_loop_boundary_on_shared_lines_keeps_independent_statements(tmp_path):
+    path = tmp_path / "shared.do"
+    path.write_text("""#delimit ;
+local names y; foreach v of local names {;
+replace `v' = 1;
+}; gen out = y;
+""")
+    result = trace_files([path], "out")
+    (step,) = result.provenance_chunk.statements
+    assert step.range.start_line == 4
+    declaration, loop = step.inputs[0].unresolved_mentions
+    assert declaration.possible_effect == "read_only"
+    assert loop.possible_effect == "modified"
+    assert loop.body_range.start_line == 3
+    assert (loop.range.start_line, loop.range.end_line) == (2, 4)
+    assert loop.range.start_column > declaration.range.end_column
+    assert step.range.start_column > loop.range.end_column
+    assert not result.provenance_chunk.target_unresolved_mentions

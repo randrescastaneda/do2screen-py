@@ -43,6 +43,8 @@ class BraceBlock:
 
     start_line: int
     end_line: int | None = None  # None when the block is unterminated
+    start_column: int = 1
+    end_column: int | None = None
 
 
 @dataclass
@@ -417,11 +419,11 @@ def _index_braces(
         stacks_by_stmt.append(list(stack))
         for ch in stmt.code:
             if ch == "{":
-                stack.append(BraceBlock(start_line=stmt.start_line))
+                stack.append(BraceBlock(start_line=stmt.start_line, start_column=stmt.start_column))
             elif ch == "}" and stack:
                 opened = stack.pop()
                 opened.end_line = stmt.end_line
+                opened.end_column = stmt.end_column
                 blocks.append(opened)
-    for opened in stack:
-        blocks.append(BraceBlock(start_line=opened.start_line, end_line=None))
+    blocks.extend(stack)
     return blocks, stacks_by_stmt
