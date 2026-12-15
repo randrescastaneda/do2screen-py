@@ -81,6 +81,7 @@ class Statement:
     directive: str | None = None
     start_column: int = 1
     end_column: int = 1
+    uncommented: str = ""
 
 
 def _code_only(text: str, mask: str) -> str:
@@ -163,6 +164,7 @@ def assemble(
     pending_code: str | None = None
     pending_raw: list[str] = []
     pending_raw_mask: list[str] = []
+    uncommented: list[str] = []
     pending_lines: list[int] = []
     first_column = last_column = 1
 
@@ -172,10 +174,15 @@ def assemble(
         start: int | None = None
         while line_no >= 1:
             idx = by_line.get(line_no)
-            if idx is None or not _is_comment_line(lines[idx]):
+            if idx is None or lines[idx].has_code():
+                break
+            # A closing delimiter belongs to the entire block, including
+            # unmarked prose and blank lines. Reject inline openings as a unit.
+            line_no = lines[idx].block_comment_start or line_no
+            if not _is_comment_line(lines[by_line[line_no]]):
                 break
             if end is None:
-                end = line_no
+                end = lines[idx].line_no
             start = line_no
             line_no -= 1
         return start, end
@@ -185,6 +192,7 @@ def assemble(
         pending_code = None
         pending_raw = []
         pending_raw_mask = []
+        uncommented.clear()
         pending_lines = []
 
     def emit(
@@ -207,6 +215,7 @@ def assemble(
                 code=code,
                 raw=raw_text,
                 raw_mask=raw_mask_text,
+                uncommented=" ".join(uncommented).strip(),
                 start_line=start_line,
                 end_line=end_line,
                 member_lines=list(member_lines),
@@ -237,6 +246,7 @@ def assemble(
         else:
             pending_code += " " + code
         pending_raw.append(text)
+        uncommented.append(lines[by_line[line_no]].uncommented[offset:offset + len(text)])
         pending_raw_mask.append(mask)
         if not pending_lines or pending_lines[-1] != line_no:
             pending_lines.append(line_no)

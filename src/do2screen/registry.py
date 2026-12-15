@@ -169,6 +169,20 @@ class RegistryAdapter:
                 f"Registry prefix lookup failed for {token!r}: {exc}"
             ) from exc
 
+    def is_control_flow(self, token: str) -> bool:
+        """Older injected registries may lack the optional control-flow lookup."""
+        check = getattr(self._require(), "is_control_flow", None)
+        return bool(check and check(token))
+
+    def is_confirmation(self, canonical: str) -> bool:
+        """Match only the registry's confirmation command, including aliases."""
+        return canonical == self.canonical_command("confirm")
+
+    def suppresses_errors(self, prefix: str) -> bool:
+        """Compare registry identities so all registered prefix spellings work."""
+        canonical = self.canonical_command(prefix)
+        return canonical is not None and canonical == self.canonical_command("capture")
+
     def command_role(self, command: str) -> str | None:
         """Return optional upstream details about which variables a command affects."""
         module = self._require()

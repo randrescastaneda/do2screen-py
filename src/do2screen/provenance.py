@@ -18,10 +18,12 @@ from do2screen.models import (
     ProvenanceOrdering,
     ProvenanceStatement,
     RangeAttribution,
+    RowEvent,
     StatementInput,
     TraceResult,
     UnresolvedBlock,
     UnresolvedMention,
+    ValueLabel,
     VariableEffect,
     VariableProvenanceChunk,
 )
@@ -38,6 +40,7 @@ class ProvenanceEvent:
     occurrence_sequence: int | None = None
     inputs: tuple[StatementInput, ...] | None = None
     statement_text: str | None = None
+    conditional_creation: bool = False
 
 
 def build_provenance_chunk(
@@ -50,6 +53,8 @@ def build_provenance_chunk(
     unresolved_blocks: Iterable[UnresolvedBlock],
     project_diagnostics: Iterable[ProjectDiagnostic],
     target_mentions: Iterable[UnresolvedMention] = (),
+    row_events: Iterable[RowEvent] = (),
+    value_labels: Iterable[ValueLabel] = (),
 ) -> VariableProvenanceChunk:
     """Build one deterministic chunk from already-selected parser events.
 
@@ -80,6 +85,7 @@ def build_provenance_chunk(
                 VariableEffect(
                     variable=attribution.variable,
                     kind=cast(LifecycleKind, kind),
+                    conditional=event.conditional_creation and kind == "created",
                 )
             )
             variables_with_ranges.add(attribution.variable)
@@ -106,6 +112,8 @@ def build_provenance_chunk(
         unresolved_blocks=list(unresolved_blocks),
         project_diagnostics=list(project_diagnostics),
         target_unresolved_mentions=list(target_mentions),
+        row_events=list(row_events),
+        value_labels=list(value_labels),
     )
 
 
@@ -178,8 +186,14 @@ def _input_description(evidence: StatementInput) -> str:
         source += f" after the dataset changed at {_location(evidence.dataset_boundary)}"
     warning = ""
     if evidence.unresolved_mentions:
-        places = ", ".join(_mention_location(item) for item in evidence.unresolved_mentions)
-        warning = f" Unresolved code also names {name} at {places} and may affect its value."
+        uncertain = [m for m in evidence.unresolved_mentions if m.possible_effect != "read_only"]
+        if uncertain:
+            places = ", ".join(_mention_location(item) for item in uncertain)
+            warning = f" Unresolved code also names {name} at {places} and may affect its value."
+        reads = [m for m in evidence.unresolved_mentions if m.possible_effect == "read_only"]
+        if reads:
+            places = ", ".join(_mention_location(item) for item in reads)
+            warning += f" Read-only mentions of {name} at {places}."
     return f"- {role} input {name} — {source}.{warning}"
 
 
@@ -187,6 +201,14 @@ def _mention_location(mention: UnresolvedMention) -> str:
     location = _location(mention.range)
     if mention.occurrence_sequence is not None:
         location += f" (occurrence {mention.occurrence_sequence})"
+    if mention.kind:
+        detail = _inline(mention.option_name) + " option" if mention.option_name else mention.kind
+        location += f" ({detail})"
+    if mention.body_range:
+        action = "read only" if mention.possible_effect == "read_only" else "possible modification"
+        location += f" — {action} at {_location(mention.body_range)}"
+        if mention.condition_inputs:
+            location += " conditioned on " + ", ".join(map(_inline, mention.condition_inputs))
     return location
 
 
@@ -226,6 +248,8 @@ def render_markdown(result: TraceResult) -> str:
         lines.extend([f"### {effects}", "", f"Source {_location(statement.range)}"])
         if statement.occurrence_sequence is not None:
             lines[-1] += f" (occurrence {statement.occurrence_sequence})"
+        if any(effect.conditional for effect in statement.effects):
+            lines.extend(["", "Creation is conditional. An existing value may have been kept."])
         code = _statement_code(statement)
         if code:
             fence = _fence_for([code])
@@ -236,6 +260,25 @@ def render_markdown(result: TraceResult) -> str:
         elif statement.inputs is None:
             lines.extend(["", "This saved step has no input information."])
         lines.append("")
+    if chunk.value_labels:
+        lines.extend(["", "## Value labels", ""])
+        for label in chunk.value_labels:
+            lines.append(
+                f"- {_inline(label.variable)} uses {_inline(label.name)} "
+                f"at {_location(label.range)}"
+            )
+            for definition in label.definitions:
+                detail = f"  - {definition.mode} at {_location(definition.range)}"
+                for code, text in definition.pairs.items():
+                    detail += f" · {_inline(code)} = {_inline(text)}"
+                lines.append(detail)
+    if chunk.row_events:
+        lines.extend(["", "## Row filters", ""])
+        for row in chunk.row_events:
+            detail = f"- {_inline(row.kind)} at {_location(row.range)}"
+            if row.condition_inputs:
+                detail += " using " + ", ".join(map(_inline, row.condition_inputs))
+            lines.append(detail)
     lines.extend(["", "## File-wide context", ""])
     context_records = _context_markdown(chunk)
     if context_records:

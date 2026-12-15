@@ -17,7 +17,6 @@ from collections.abc import Iterable
 from do2screen.ingest import directory_spec, files_spec, manifest_spec
 from do2screen.models import SourceProvenance, TraceResult, VariableTrace
 from do2screen.parser import ParsedGraph, Parser
-from do2screen.provenance import build_provenance_chunk
 from do2screen.registry import RegistryAdapter
 
 
@@ -69,16 +68,15 @@ def build_result(
     """Project a parsed graph onto a ``TraceResult`` for one variable."""
     from do2screen.project import legacy_derivation
 
-    ancestors, events, settings, mentions = legacy_derivation(graph, variable, follow_parents)
+    chunk, settings = legacy_derivation(graph, variable, follow_parents)
     target_lifecycle = graph.lifecycle.get(variable, [])
     coverage = coverage_of(graph)
-    lineage_variables = [variable, *ancestors]
 
     diagnostics = [item for parsed in graph.files for item in parsed.diagnostics]
     return TraceResult(
         variable=variable,
         ranges=list(target_lifecycle),
-        ancestors=ancestors,
+        ancestors=chunk.lineage_variables[1:],
         attributed_ranges=list(graph.attributions),
         unresolved_blocks=list(graph.unresolved),
         coverage=coverage,
@@ -86,16 +84,7 @@ def build_result(
         source=graph.files[0].provenance if graph.files else _empty_source(graph.root_path),
         project_diagnostics=diagnostics,
         settings=settings,
-        provenance_chunk=build_provenance_chunk(
-            variable,
-            lineage_variables,
-            events,
-            ordering="execution",
-            include_labels=graph.include_labels,
-            unresolved_blocks=graph.unresolved,
-            project_diagnostics=diagnostics,
-            target_mentions=mentions,
-        ),
+        provenance_chunk=chunk,
     )
 
 

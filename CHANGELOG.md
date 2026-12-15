@@ -1,5 +1,13 @@
 # Changes in do2screen-py
 
+## Unreleased
+
+- Conditional creation preserves possible earlier values and their source files (#12).
+- Unresolved mentions identify name positions and simple loops over literal local lists. Column selections retain known names matching wildcards (#14, #13).
+- Variable reports list row filters separately from calculation inputs (#15).
+- Label tracking links named value sets to their definitions, edits and literal code text (#17).
+- Preceding block comments retain their full line range (#16).
+
 ## 1.1.0 (2026-12-11)
 
 - Read-only commands and display formats now count as references. Their lines can raise coverage and reduce unresolved counts. Short label forms follow the same rules as full forms. Group renames retain the corresponding input for each output.

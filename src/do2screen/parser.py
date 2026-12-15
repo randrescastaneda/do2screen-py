@@ -9,11 +9,12 @@ obtain one immutable physical-source record and replays its events separately.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from do2screen import grammar
 from do2screen.models import (
+    LabelDefinition,
     LineRange,
     ProjectDiagnostic,
     RangeAttribution,
@@ -45,9 +46,20 @@ class ParsedEvent:
     statement_text: str | None = None
     dataset_action: str | None = None
     dataset_file: grammar.DatasetFile | None = None
-    mentioned_names: tuple[str, ...] = ()
+    mentions: tuple[grammar.Mention, ...] = ()
+    loop_body: LineRange | None = None
+    keep_columns: tuple[str, ...] = ()
+    label_name: str | None = None
+    label_definition: LabelDefinition | None = None
+    label_drops: tuple[str, ...] = ()
+    row_kind: str | None = None
+    conditional_creation: bool = False
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def mentioned_names(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(item.variable for item in self.mentions))
 
 
 @dataclass
@@ -201,20 +213,23 @@ class Parser:
             graph.block_comment_unterminated = True
         covered = [(start, end) for start, end, _, _ in claims]
         for start, end, reason, context in claims:
+            members = [s for s in statements if start <= s.start_line <= end]
+            mentions = [item for s in members for item in self._mentions(s.code)]
+            loop_body = None
+            if reason == "macro_or_loop" and self.registry.available:
+                linked = self._loop_mentions(statements, members)
+                if linked:
+                    mentions.extend(linked)
+                    body = members[1]
+                    loop_body = self._line_range(parsed, body.start_line, body.end_line, body)
             self._record_range_unresolved(
                 parsed,
                 start_line=start,
                 end_line=end,
                 reason=reason,
                 context=context,
-                mentioned_names=tuple(
-                    dict.fromkeys(
-                        name
-                        for statement in statements
-                        if start <= statement.start_line <= end
-                        for name in grammar.literal_mentions(statement.code)
-                    )
-                ),
+                mentions=tuple(dict.fromkeys(mentions)),
+                loop_body=loop_body,
             )
 
         include_targets: list[tuple[Statement, str, ParsedEvent]] = []
@@ -253,6 +268,91 @@ class Parser:
 
         _normalize_terminal_records(parsed)
         return parsed
+
+    def _mentions(self, code: str) -> tuple[grammar.Mention, ...]:
+        """Exclude command syntax and local declarations from variable positions."""
+        if not self.registry.available:
+            return grammar.literal_mentions(code)
+        try:
+            token, args, groups, _ = self._split_command(code)
+            if not token:
+                return grammar.literal_mentions(code)
+            canonical = self.registry.canonical_command(token)
+            if canonical:
+                if self.registry.command_role(canonical) == "local_macro":
+                    # The first argument declares the local itself.
+                    return tuple(
+                        replace(m, possible_effect="read_only")
+                        for m in grammar.literal_mentions(args)
+                    )
+                if self.registry.is_confirmation(canonical) and args.startswith("variable "):
+                    return grammar.literal_mentions(args)
+                words = [item.text for item in grammar.tokenize(args)]
+                if (self.registry.is_control_flow(token) and len(words) >= 3
+                        and words[1] in ("in", "of") and words[-1] == "{"):
+                    # The first name is a loop counter, not a column.
+                    return grammar.literal_mentions(args) if words[1] == "in" else ()
+            grouped = tuple(grammar.Mention(name, "varlist") for name in groups)
+            return grouped + grammar.literal_mentions(f"{token} {args}")
+        except RegistryIncompatibilityError:
+            return grammar.literal_mentions(code)
+
+    def _loop_mentions(
+        self, statements: list[Statement], members: list[Statement]
+    ) -> list[grammar.Mention]:
+        """Link a simple list loop without expanding or executing its body."""
+        if len(members) != 3 or members[-1].code != "}":
+            return []
+        header, body, _ = members
+        words = [item.text for item in grammar.tokenize(header.code)]
+        if (header.brace_stack or len(words) != 5 or words[2] != "in" or words[4] != "{"
+                or not self.registry.is_control_flow(words[0])):
+            return []
+        # Only trust adjacent, unconditional declarations. Another instruction,
+        # including a source call, could have replaced the local.
+        index = statements.index(header)
+        names = []
+        for declaration in reversed(statements[:index]):
+            token, arguments = grammar.split_command(declaration.code)
+            command = self.registry.canonical_command(token) if token else None
+            if not command or self.registry.command_role(command) != "local_macro":
+                break
+            parts = grammar.literal_list(arguments)
+            if declaration.brace_stack or not parts or '"' in declaration.uncommented:
+                break
+            if words[3] == f"`{parts[0]}'":
+                names = parts[1:]
+                break
+        if not names:
+            return []
+        token, args, _, _ = self._split_command(body.code)
+        canonical = self.registry.canonical_command(token) if token else None
+        if canonical is None:
+            return []
+        iterator = f"`{words[1]}'"
+        arguments = grammar.tokenize(args)
+        if not arguments:
+            return []
+        conditions = ()
+        if (self.registry.variable_effect(canonical) == "modifies"
+                and arguments[0].text == iterator):
+            # Examine the assignment tail only. A composite target or any
+            # other macro makes the effect indeterminate.
+            if len(arguments) < 2 or arguments[1].text != "=":
+                return []
+            if any(grammar.is_macro(t.text) and t.text != iterator for t in arguments[2:]):
+                return []
+            effect = "modified"
+            conditions = tuple(grammar.analyze(args).qualifier_sources)
+        elif (self.registry.is_confirmation(canonical)
+              and args.split() == ["variable", iterator]):
+            effect = "read_only"
+        else:
+            return []
+        return [
+            grammar.Mention(name, "loop", possible_effect=effect, conditions=conditions)
+            for name in names
+        ]
 
     def _structure_claims(
         self,
@@ -373,7 +473,7 @@ class Parser:
             )
             return
         try:
-            command_token, rest, groups = self._split_command(statement.code)
+            command_token, rest, groups, captured = self._split_command(statement.code)
             if command_token is None:
                 self._record_unresolved(
                     parsed,
@@ -430,7 +530,9 @@ class Parser:
             )
             return
 
-        file_ref = grammar.dataset_file(statement.raw, command_token, role) if role else None
+        file_ref = (
+            grammar.dataset_file(statement.uncommented, command_token, role) if role else None
+        )
         action = _dataset_action(role, rest)
         if action == "save_data" and statement.brace_stack:
             # The enclosing block may never execute. Its save cannot establish a snapshot.
@@ -451,12 +553,18 @@ class Parser:
             shape = grammar.label_shape(rest)
         else:
             shape = grammar.analyze(rest)
+        row_kind = None
+        if role == "merge" and shape.kind == "restructure":
+            file_ref = file_ref or grammar.merge_options(rest, shape.sources)
+            if file_ref and file_ref.kept_rows:
+                row_kind = f"{canonical} keep({' '.join(file_ref.kept_rows)})"
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
                 parsed,
                 statement,
                 "macro_or_loop",
                 {"enclosing_block": "none"},
+                row_kind=row_kind,
             )
             return
         if role == "user_written_unmodeled":
@@ -483,7 +591,21 @@ class Parser:
             return
 
         renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
-        if renamed_from:
+        columns = grammar.keep_columns(rest) if role == "keep_listed" else ()
+        if columns:
+            if captured and "_all" not in columns:
+                # A missing column or unmatched pattern can cancel the whole selection.
+                self._record_unresolved(
+                    parsed, statement, "unsupported_syntax",
+                    {"command": canonical, "reason": "conditional_column_selection"},
+                    mentions_variables=False,
+                )
+                return
+            literals = [
+                name for name in columns if name != "_all" and "*" not in name and "?" not in name
+            ]
+            dispositions = ([], literals)
+        elif renamed_from:
             dispositions = (_pairs(list(renamed_from), "created"), list(renamed_from.values()))
         else:
             dispositions = self._apply_effect(effect, shape, role)
@@ -506,13 +628,21 @@ class Parser:
                 roles = input_roles.setdefault(name, [])
                 if input_role not in roles:
                     roles.append(input_role)
+        if role in ("keep_listed", "drop_listed") and shape.restricted:
+            qualifier = grammar.tokenize(rest)[0].text
+            if qualifier in ("if", "in"):
+                row_kind = f"{canonical} {qualifier}"
         if not targets and not input_roles:
             self._record_unresolved(
                 parsed,
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
-                mentions_variables=shape.kind not in ("read", "label_definition"),
+                label_name=shape.label_name,
+                label_drops=shape.label_drops,
+                mentions_variables=not columns and shape.kind not in ("read", "label_definition"),
+                keep_columns=columns,
+                row_kind=row_kind,
                 dataset_action="merge_data" if role == "merge" and file_ref else None,
                 dataset_file=file_ref,
             )
@@ -523,14 +653,11 @@ class Parser:
             targets,
             input_roles,
             dataset_file=file_ref,
-            dataset_action=(
-                "keep_listed"
-                if role == "keep_listed"
-                and shape.targets
-                and shape.literal_varlist
-                and not shape.restricted
-                else "merge_data" if role == "merge" and file_ref else None
-            ),
+            label_name=shape.label_name,
+            keep_columns=columns,
+            row_kind=row_kind,
+            dataset_action="merge_data" if role == "merge" and file_ref else None,
+            conditional_creation=captured and effect == "creates",
             renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
             command=canonical,
@@ -607,6 +734,10 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        label_name: str | None,
+        row_kind: str | None,
+        keep_columns: tuple[str, ...],
+        conditional_creation: bool,
         renamed_from: dict[str, str],
         reads_previous_value: bool,
         dataset_action: str | None,
@@ -660,6 +791,10 @@ class Parser:
                 parent_variables=list(input_roles),
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
+                keep_columns=keep_columns,
+                label_name=label_name,
+                row_kind=row_kind,
+                conditional_creation=conditional_creation,
                 reads_previous_value=reads_previous_value,
                 renamed_from=renamed_from,
                 dataset_action=dataset_action,
@@ -709,15 +844,16 @@ class Parser:
                     return text[index + 1 : close]
                 return text[index + 1 :]
             index += 1
-        _, rest, _ = self._split_command(statement.code)
+        _, rest, _, _ = self._split_command(statement.code)
         if rest.strip():
             return rest.strip().split(None, 1)[0].rstrip(",")
         return None
 
-    def _split_command(self, code: str) -> tuple[str | None, str, list[str]]:
+    def _split_command(self, code: str) -> tuple[str | None, str, list[str], bool]:
         """Remove registry prefixes while retaining variables that define groups."""
         tokens = grammar.tokenize(code)
         groups: list[str] = []
+        captured = False
         index = 0
         while index < len(tokens):
             token = tokens[index].text
@@ -727,18 +863,20 @@ class Parser:
             if not self.registry.is_prefix(token):
                 break
             index += 1
+            if self.registry.suppresses_errors(token):
+                captured = True
             if self.registry.command_role(token) == "group_prefix":
                 colon = next((i for i in range(index, len(tokens)) if tokens[i].text == ":"), None)
                 if colon is None:
-                    return None, "", []
+                    return None, "", [], False
                 grouping_names = grammar.grouping_variables(tokens[index:colon])
                 if grouping_names is None:
-                    return None, "", []
+                    return None, "", [], False
                 groups.extend(grouping_names)
                 index = colon + 1
         if index >= len(tokens):
-            return None, "", []
-        return tokens[index].text, code[tokens[index].end :].lstrip(), groups
+            return None, "", [], False
+        return tokens[index].text, code[tokens[index].end :].lstrip(), groups, captured
 
     def _record_unresolved(
         self,
@@ -749,6 +887,10 @@ class Parser:
         *,
         dataset_action: str | None = None,
         mentions_variables: bool = True,
+        label_name: str | None = None,
+        label_drops: tuple[str, ...] = (),
+        keep_columns: tuple[str, ...] = (),
+        row_kind: str | None = None,
         dataset_file: grammar.DatasetFile | None = None,
     ) -> None:
         line_range = self._line_range(
@@ -774,11 +916,18 @@ class Parser:
                 kind="unresolved",
                 dataset_action=dataset_action,
                 dataset_file=dataset_file,
-                mentioned_names=(
+                keep_columns=keep_columns,
+                row_kind=row_kind,
+                label_name=label_name,
+                label_drops=label_drops,
+                label_definition=(
+                    _label_definition(statement, line_range) if label_name else None
+                ),
+                mentions=(
                     ()
                     if not mentions_variables or dataset_action
                     or reason == "unresolved_include" or "include" in context
-                    else grammar.literal_mentions(statement.code)
+                    else self._mentions(statement.code)
                 ),
                 statement_text=_statement_text(line_range),
             )
@@ -793,7 +942,8 @@ class Parser:
         reason: str,
         context: dict[str, str],
         statement: str | None = None,
-        mentioned_names: tuple[str, ...] = (),
+        mentions: tuple[grammar.Mention, ...] = (),
+        loop_body: LineRange | None = None,
     ) -> None:
         line_range = self._line_range(parsed, start_line, end_line)
         block = UnresolvedBlock(
@@ -809,7 +959,8 @@ class Parser:
                 range=line_range,
                 unresolved=block,
                 kind="unresolved",
-                mentioned_names=mentioned_names,
+                mentions=mentions,
+                loop_body=loop_body,
             )
         )
 
@@ -848,12 +999,20 @@ def _pairs(items: list[str], kind: str) -> list[tuple[str, str]]:
     return [(item, kind) for item in items]
 
 
+def _label_definition(statement: Statement, location: LineRange) -> LabelDefinition:
+    """Read literal code/text pairs using the scanner to exclude commented text."""
+    mode, pairs = grammar.label_entries(statement.uncommented)
+    return LabelDefinition(range=location, mode=mode, pairs=pairs)
+
+
 def _dataset_action(role: str | None, rest: str) -> str | None:
     if role in ("save_data", "append_data", "invalidate_saved_paths"):
         return role
     if role == "drop_listed" and rest.strip() == "_all":
         return "replace"
-    if role == "replace_data" or (role == "clear_data" and rest.strip() in ("", "all")):
+    if role == "replace_data":
+        return "open_data"
+    if role == "clear_data" and rest.strip() in ("", "all"):
         return "replace"
     if role == "preserve_data" and not rest.strip():
         return "preserve"

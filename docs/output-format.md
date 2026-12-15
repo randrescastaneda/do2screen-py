@@ -87,7 +87,8 @@ An inclusive range of physical source lines.
 
 When a statement is preceded by a contiguous block of full-line comments, the
 comment range is included so the consumer can display the comments alongside the
-code.
+code. A full-line `/* ... */` comment includes its opening, closing, and all
+interior lines, even blank ones. A blank line after the comment breaks the link.
 
 `source_lines` is inclusive and ordered, so its length is
 `end_line - start_line + 1`. A leading UTF-8 byte-order mark is removed. All valid UTF-8
@@ -224,7 +225,9 @@ JSON created before this feature continues to validate.
 | `statements` | `list[ProvenanceStatement]` | Selected lifecycle statements, one per physical execution occurrence |
 | `text` | `str` | Deterministic marked Stata source block for display |
 | `lineage_variables_without_ranges` | `list[str]` | Selected lineage variables without a resolved lifecycle statement |
-| `target_unresolved_mentions` | `list[UnresolvedMention]` | Unresolved statements that explicitly name the target outside quoted text and comments |
+| `target_unresolved_mentions` | `list[UnresolvedMention]` | Unresolved code naming the target directly or through a simple literal list loop |
+| `row_events` | `list[RowEvent]` | Restrictions on the observations in the target dataset |
+| `value_labels` | `list[ValueLabel]` | Label sets attached to the target and its inputs when labels are requested |
 | `standalone_execution` | `"not_assessed"` | Explicitly records that executable completeness is not assessed |
 | `unresolved_blocks` | `list[UnresolvedBlock]` | All parser uncertainty records from the traversed result |
 | `project_diagnostics` | `list[ProjectDiagnostic]` | All project uncertainty and input facts from the traversed result |
@@ -283,6 +286,72 @@ occurrence values. Legacy `trace()` preserves its existing repeat/cycle terminal
 behavior and does not replay a source after its first traversal. Directory chunks
 use `per_source` ordering, retain deterministic source-local line order, and
 explicitly state that no global execution sequence is known.
+
+### Conditional creation and uncertain mentions
+
+A creation under `capture` has `effect.conditional = True`. For example, after
+`use "in.dta"`, `cap gen y = .` may leave an existing `y` untouched. Look for
+a `previous_value` input. Its `dataset_boundary` points to the load when the
+column could have come from the file. A known earlier definition or a saved
+candidate is retained when available. When the name already has an active
+definition, later uses still point to it. The conditional attempt remains
+visible when tracing the name itself. No data are opened to test existence.
+
+Each unresolved mention can carry a `kind`. A name may occur in the variable
+list (`varlist`), a `condition`, a `weight`, or an `option`. In `order(id y)`,
+the mention of `y` has `option_name="order"`. The same name may have several
+positions. These positions describe the text. They do not establish the
+effect of a user-written command.
+
+A column selection such as `keep id v1* y` references the literal names and
+retains known columns matching the patterns. A list containing only patterns
+still has a `no_variable_attribution` record to account for its source line.
+The tracer never enumerates the columns of an external dataset. Under
+`capture`, a missing name can cancel a selection. The tracer reports
+`conditional_column_selection` and preserves the possible earlier values.
+
+A simple loop can have a `loop` mention with `body_range`, `possible_effect`,
+and `condition_inputs`. For example, given the following code, the mention
+for `y` covers lines 2–4, points to line 3 and lists `age` as a condition.
+
+```stata
+local checks y z
+foreach v in `checks' {
+    replace `v' = . if age < 5
+}
+```
+
+The list must be plain names in an immediately preceding group of local
+declarations. The loop must have a single assignment to the iterator or a
+variable check. A check is marked `read_only`. A possible modification stays
+in `macro_or_loop` and is excluded from confirmed changes. Computed lists,
+nested loops, and constructed names remain unresolved.
+
+### Row filters and value labels
+
+`row_events` records each restriction's `range`, `kind`, `condition_inputs`,
+and file occurrence. It covers `keep` and `drop` with `if` or `in`, plus
+supported merges with a literal `keep()` option. A file path can be unknown
+while the filter is still visible. Filters are collected at
+target creation, modification and save, or from the final unsaved dataset.
+Restoring a preserved dataset also restores its filter history. The filter
+variables do not become calculation inputs simply because they select rows.
+
+With `include_labels=True`, each entry in `value_labels` gives the `variable`,
+label set `name`, assignment `range`, and `definitions`. Each definition
+has its own source range, editing mode and literal `pairs`. Codes are strings
+so that values such as `.a` survive. Read definitions in order. A replacement
+starts a new set, while `add` and `modify` retain the earlier evidence.
+Inputs carry the definitions visible at their use. Renames keep an attached
+set, and a known save and reload restore the saved definitions. Dropping a
+definition can leave its name attached with no known pairs. Literal text may
+be a single word or a quoted string. A definition with no
+attachment still appears in the file inventory. Label names never become
+calculation inputs. The tracer does not evaluate macros in label text or
+read label definitions from data files.
+
+Older saved results load with empty filter and label lists. A missing mention
+kind means its position was not recorded.
 
 ### Selection semantics
 
@@ -394,7 +463,8 @@ Treat `text` as an auditable code excerpt, not as a generated standalone do file
 1. The target name and the available ordering information.
 2. A summary of file-wide uncertainty, including any unresolved statements that explicitly name the target.
 3. A derivation step for each selected statement, with its effects, exact Stata code, file, line, and input roles. Each input points to its last confirmed definition when known.
-4. File-wide context with the full unresolved blocks and project diagnostics.
+4. Value labels and row filters when present.
+5. File-wide context with the full unresolved blocks and project diagnostics.
 
 Reports from older records identify missing input information. If the record
 has no saved excerpt, the report can show matching source history by file.

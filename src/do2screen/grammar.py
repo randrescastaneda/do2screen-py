@@ -182,6 +182,8 @@ class Shape:
     group_sources: list[str] = field(default_factory=list)
     restricted: bool = False
     literal_varlist: bool = False
+    label_name: str | None = None
+    label_drops: tuple[str, ...] = ()
 
 
 def rename_pairs(code: str) -> dict[str, str]:
@@ -271,10 +273,77 @@ def _variable_like_sequence(tokens: list[Token], stop: int) -> list[str]:
     return seen
 
 
-def literal_mentions(code: str) -> tuple[str, ...]:
-    """Candidate variable names in masked command arguments, without expanding macros."""
-    arguments = tokenize(code)[1:]
-    return tuple(_variable_like_sequence(arguments, len(arguments)))
+@dataclass(frozen=True)
+class Mention:
+    variable: str
+    kind: str
+    option_name: str | None = None
+    possible_effect: str | None = None
+    conditions: tuple[str, ...] = ()
+
+
+def literal_list(code: str) -> list[str]:
+    """Recognize a plain list of names, without evaluating any expressions."""
+    words = code.split()
+    if all(_IDENT_RE.fullmatch(word) and word not in _SYSTEM_NAMES for word in words):
+        return words
+    return []
+
+
+def literal_mentions(code: str) -> tuple[Mention, ...]:
+    """Locate literal names without inferring the effect of an unknown command."""
+    args = tokenize(code)[1:]
+    comma = _top_level_comma(args)
+    qualifier = _qualifier_start(args[:comma])
+    found = []
+    weight_depth = 0
+    depth = 0
+    option = None
+    for i, token in enumerate(args):
+        word = token.text
+        following = args[i + 1].text if i + 1 < len(args) else ""
+        if i > comma:
+            if word == "(":
+                if not depth:
+                    option = args[i - 1].text
+                depth += 1
+            elif word == ")":
+                depth = max(0, depth - 1)
+                if not depth:
+                    option = None
+            if not depth:
+                continue
+            kind = "option"
+        elif word == "[" and (weight_depth or (i + 2 < comma and args[i + 2].text == "=")):
+            weight_depth += 1
+            continue
+        elif word == "]" and weight_depth:
+            weight_depth -= 1
+            continue
+        elif weight_depth:
+            if following == "=":
+                continue
+            kind = "weight"
+        elif i >= qualifier:
+            if word in ("if", "in"):
+                continue
+            kind = "condition"
+        else:
+            kind = "varlist"
+        if following != "(" and not is_macro(word):
+            found.extend(Mention(name, kind, option) for name in normalize_vars(word))
+    return tuple(dict.fromkeys(found))
+
+
+def keep_columns(code: str) -> tuple[str, ...]:
+    """Accept only literal names and simple Stata column patterns."""
+    words = code.split()
+    if any(
+        word in ("if", "in") or not re.fullmatch(r"[A-Za-z_*?][A-Za-z0-9_*?]*", word)
+        for word in words
+    ):
+        return ()
+    return tuple(words)
 
 
 def _top_level_comma(tokens: list[Token]) -> int:
@@ -479,17 +548,19 @@ def format_variables(code: str) -> list[str] | None:
 
 @dataclass(frozen=True)
 class DatasetFile:
-    path: str
+    path: str | None
     keepusing: frozenset[str] | None = None
     includes_using_only: bool = True
     includes_matches: bool = True
     includes_master_values: bool = True
+    kept_rows: tuple[str, ...] = ()
 
 
-def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
+def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile | None:
     """Accept only options whose effect on the incoming columns and rows is known."""
     columns = None
     results = {"1", "2", "3"}
+    kept_rows = ()
     keep_codes = {"master": "1", "masters": "1", "using": "2", "usings": "2",
                   "match": "3", "matches": "3", "matched": "3"}
     seen = set()
@@ -505,6 +576,7 @@ def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
         if name == "keepusing" and words and all(_IDENT_RE.fullmatch(w) for w in words):
             columns = frozenset(keys + words)
         elif name == "keep" and words:
+            kept_rows = tuple(words)
             results = {keep_codes.get(w, w) for w in words}
             if not results <= {"1", "2", "3"}:
                 return None
@@ -516,9 +588,18 @@ def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
             return None
         options = options[option.end():].lstrip()
     return DatasetFile(
-        path, keepusing=columns, includes_using_only="2" in results,
+        path, kept_rows=kept_rows, keepusing=columns, includes_using_only="2" in results,
         includes_matches="3" in results, includes_master_values=bool(results & {"1", "3"}),
     )
+
+
+def merge_options(code: str, keys: list[str]) -> DatasetFile | None:
+    """Keep known row/column options even if the path cannot establish a file link."""
+    tokens = tokenize(code)
+    comma = _top_level_comma(tokens)
+    if comma == len(tokens):
+        return None
+    return _merge_file(None, code[tokens[comma].end:].strip(), keys)
 
 
 def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
@@ -552,8 +633,12 @@ def label_shape(code: str) -> Shape:
         return Shape("unsupported")
     word = tokens[0].text
     args = [token.text for token in tokens[1:_top_level_comma(tokens)]]
+    if word == "drop" and args and all(_IDENT_RE.fullmatch(arg) for arg in args):
+        return Shape("label_definition", label_drops=tuple(args))
     if len(word) >= 2 and "define".startswith(word):
-        return Shape("label_definition")
+        name = args[0] if args and _IDENT_RE.fullmatch(args[0]) else None
+        return Shape("label_definition", label_name=name)
+    label_name = None
     if len(word) >= 3 and "variable".startswith(word) and len(args) == 1:
         names = args
     elif len(word) >= 3 and "values".startswith(word) and args:
@@ -561,11 +646,12 @@ def label_shape(code: str) -> Shape:
         if args[-1] != "." and not _IDENT_RE.fullmatch(args[-1]):
             return Shape("unsupported")
         names = args[:-1] if len(args) > 1 else args
+        label_name = args[-1] if len(args) > 1 else "."
     else:
         return Shape("unsupported")
     if not all(_IDENT_RE.fullmatch(name) and name not in _SYSTEM_NAMES for name in names):
         return Shape("unsupported")
-    return Shape("label", targets=names)
+    return Shape("label", targets=names, label_name=label_name)
 
 
 def grouping_variables(tokens: list[Token]) -> list[str] | None:
@@ -689,3 +775,36 @@ def split_command(code: str) -> tuple[str | None, str]:
     cmd = tokens[0].text
     rest = code[tokens[0].end :].lstrip()
     return cmd, rest
+
+
+def is_label_code(word: str) -> bool:
+    """Value labels use integer codes or a Stata missing value."""
+    return bool(re.fullmatch(r"-?[0-9]+|\.[a-z]?", word))
+
+
+def label_entries(text: str) -> tuple[str, dict[str, str]]:
+    """Read literal pairs from a comment-free definition, leaving macro text unknown."""
+    words = re.findall(r"""`".*?"'|"[^"]*"|,|[^\s,"]+""", text)
+    mode = "define"
+    if "," in words:
+        comma = words.index(",")
+        for option in words[comma + 1:]:
+            if "add".startswith(option):
+                mode = "add"
+            elif option in ("modify", "replace"):
+                mode = option
+        words = words[:comma]
+    pairs = {}
+    index = next((i for i, word in enumerate(words) if is_label_code(word)), len(words))
+    while index + 1 < len(words):
+        code, value = words[index:index + 2]
+        if not is_label_code(code):
+            break
+        if value.startswith('`"') and value.endswith('"\''):
+            value = value[2:-2]
+        elif value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if not re.search(r"\$[a-zA-Z_{]|`", value):
+            pairs[code] = value
+        index += 2
+    return mode, pairs

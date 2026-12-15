@@ -30,6 +30,7 @@ from pathlib import Path
 CODE = "C"
 #: Mask character for non-code (string/comment) content.
 NON = "N"
+_STRING = "S"
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,8 @@ class ScannedLine:
     text: str
     code_mask: str
     line_no: int
+    block_comment_start: int | None = None
+    uncommented: str = ""
 
     def has_code(self) -> bool:
         """True when the line contains any non-whitespace code character."""
@@ -75,14 +78,20 @@ def scan(text: str) -> ScanResult:
     for idx, raw in enumerate(text.splitlines(), start=1):
         state = _start_line()
         _scan_line(raw, state, in_block_comment_prev=prev_in_block)
+        continued_from = block_start
         cur_in_block = state["in_block_comment"]
-        if cur_in_block and not prev_in_block:
+        if cur_in_block and state.get("opened_block"):
             block_start = idx
         if not cur_in_block:
             block_start = None
         prev_in_block = cur_in_block
+        mask = "".join(state["mask"])
         result.lines.append(
-            ScannedLine(text=raw, code_mask="".join(state["mask"]), line_no=idx)
+            ScannedLine(
+                text=raw, code_mask=mask.replace(_STRING, NON), line_no=idx,
+                uncommented="".join(c if m != NON else " " for c, m in zip(raw, mask)),
+                block_comment_start=continued_from,
+            )
         )
     if prev_in_block:
         result.unterminated_block_comment_start = block_start
@@ -117,6 +126,9 @@ def _scan_line(
         for _ in range(chars):
             mask.append(NON)
 
+    def quoted(chars: int) -> None:
+        mask.extend([_STRING] * chars)
+
     def code(chars: int) -> None:
         for _ in range(chars):
             mask.append(CODE)
@@ -126,18 +138,18 @@ def _scan_line(
         if in_string == "standard":
             if ch == '"':
                 in_string = None
-                non(1)
+                quoted(1)
             else:
-                non(1)
+                quoted(1)
             i += 1
             continue
         if in_string == "compound":
             if line[i : i + 2] == '"\'':
                 in_string = None
-                non(2)
+                quoted(2)
                 i += 2
             else:
-                non(1)
+                quoted(1)
                 i += 1
             continue
         if in_block:
@@ -156,6 +168,7 @@ def _scan_line(
         # --- code state ---
         if line[i : i + 2] == "/*":
             in_block = True
+            state["opened_block"] = True
             non(2)
             first_token = False
             i += 2
@@ -175,13 +188,13 @@ def _scan_line(
             continue
         if ch == '"':
             in_string = "standard"
-            non(1)
+            quoted(1)
             first_token = False
             i += 1
             continue
         if ch == "`" and line[i + 1 : i + 2] == '"':
             in_string = "compound"
-            non(2)
+            quoted(2)
             first_token = False
             i += 2
             continue

@@ -24,18 +24,21 @@ from __future__ import annotations
 
 from do2screen.cli import main
 from do2screen.models import (
+    LabelDefinition,
     LifecycleKind,
     LineRange,
     ProjectDiagnostic,
     ProvenanceOrdering,
     ProvenanceStatement,
     RangeAttribution,
+    RowEvent,
     SourceProvenance,
     StatementInput,
     TraceResult,
     TraceSettings,
     UnresolvedBlock,
     UnresolvedMention,
+    ValueLabel,
     VariableContext,
     VariableEffect,
     VariableIdentity,
@@ -48,12 +51,14 @@ from do2screen.trace import trace, trace_directory, trace_files, trace_manifest
 __version__ = "1.1.0"
 
 __all__ = [
+    "LabelDefinition",
     "LifecycleKind",
     "LineRange",
     "ProjectDiagnostic",
     "ProvenanceOrdering",
     "ProvenanceStatement",
     "RangeAttribution",
+    "RowEvent",
     "RegistryIncompatibilityError",
     "SourceProvenance",
     "StatementInput",
@@ -62,6 +67,7 @@ __all__ = [
     "UnresolvedBlock",
     "UnresolvedMention",
     "VariableEffect",
+    "ValueLabel",
     "VariableContext",
     "VariableIdentity",
     "VariableProvenanceChunk",
