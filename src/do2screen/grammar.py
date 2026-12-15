@@ -596,6 +596,7 @@ class DatasetFile:
     includes_matches: bool = True
     includes_master_values: bool = True
     kept_rows: tuple[str, ...] = ()
+    legacy_keys: tuple[str, ...] = ()
 
 
 def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile | None:
@@ -660,6 +661,18 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
         return None
     pattern = rf"\s*{re.escape(token)}\s+{before}{path}{options}\s*(?://.*)?"
     match = re.fullmatch(pattern, raw)
+    if not match and role == "merge":
+        # Stata 10 accepts keys without a cardinality. Its options have
+        # different meanings, so accept only a single file and no options.
+        legacy = rf"\s*{re.escape(token)}\s+(?P<keys>(?:[A-Za-z_]\w*\s+)+)using\s+{path}\s*"
+        match = re.fullmatch(legacy, raw)
+        if match:
+            keys = literal_list(match["keys"])
+            if not keys or len(set(keys)) != len(keys) or any(
+                key in ("using", "if", "in") for key in keys
+            ):
+                return None
+            return DatasetFile(match["quoted"] or match["bare"], legacy_keys=tuple(keys))
     if not match:
         return None
     filename = match["quoted"] or match["bare"]

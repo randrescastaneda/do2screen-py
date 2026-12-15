@@ -548,7 +548,11 @@ class Parser:
                 dataset_file=file_ref,
             )
             return
-        if role in grammar.READ_ROLES:
+        if file_ref and file_ref.legacy_keys:
+            shape = grammar.Shape(
+                "restructure", targets=["_merge"], sources=list(file_ref.legacy_keys)
+            )
+        elif role in grammar.READ_ROLES:
             shape = grammar.read_shape(rest, role)
         elif effect == "labels":
             shape = grammar.label_shape(rest)
