@@ -86,3 +86,37 @@ lab val y flags;
         ("define", {"0": "No", "1": "Yes", "2": "Maybe"}),
         ("add", {"3": "$5", "4": "Price $"}),
     ]
+
+
+def test_renamed_column_keeps_its_set_and_later_edits(tmp_path):
+    path = tmp_path / "rename.do"
+    path.write_text("""gen x = 1
+gen y = 2
+lab def code 1 "Old"
+lab val x code
+rename (x y) (y x)
+lab def code 1 "New", modify
+gen out = y
+""")
+    labels = trace(path, "out", include_labels=True).provenance_chunk.value_labels
+    (current,) = [label for label in labels if label.variable == "y"]
+    assert current.name == "code"
+    assert [d.pairs for d in current.definitions] == [{"1": "Old"}, {"1": "New"}]
+
+
+def test_dropping_definition_keeps_name_and_reload_recovers_saved_text(tmp_path):
+    path = tmp_path / "history.do"
+    path.write_text("""gen x = 1
+lab def code 1 "One"
+lab val x code
+save "part.dta", replace
+lab drop code
+gen during = x
+use "part.dta", clear
+gen after = x
+""")
+    (during,) = trace(path, "during", include_labels=True).provenance_chunk.value_labels
+    assert during.name == "code"
+    assert during.definitions == []
+    (after,) = trace(path, "after", include_labels=True).provenance_chunk.value_labels
+    assert after.definitions[0].pairs == {"1": "One"}

@@ -692,7 +692,7 @@ def _build_lineage(
         state.cross_root_candidates = _build_cross_root_candidate_index(project)
 
     # Ordered roots share saved files. Unordered roots have independent file histories.
-    files_by_scope: dict[int, dict[str, dict[str, tuple[int, ...]]]] = {}
+    files_by_scope: dict[int, dict[str, DataState]] = {}
     readable_roots = {occurrence.root_order for occurrence in project.occurrences}
     last_root = -1
     for event_id, execution in enumerate(project.execution_events):
@@ -725,14 +725,20 @@ def _build_lineage(
                 if path is None:
                     files.clear()
                 else:
-                    files[path] = {
-                        name: dataset.origins(name)
-                        for name in dict.fromkeys((*dataset.active, *dataset.candidates))
-                    }
+                    files[path] = DataState(
+                        candidates={
+                            name: dataset.origins(name)
+                            for name in dict.fromkeys((*dataset.active, *dataset.candidates))
+                        },
+                        definitions=dataset.definitions.copy(),
+                        labels=dataset.labels.copy(),
+                    )
             elif action in ("merge_data", "append_data"):
                 if file_ref is not None and not file_ref.includes_master_values:
                     dataset = DataState(boundary=event.range)
-                for name, incoming in files.get(path, {}).items():
+                incoming_file = files.get(path)
+                origins = incoming_file.candidates if incoming_file else {}
+                for name, incoming in origins.items():
                     if file_ref.keepusing is not None and name not in file_ref.keepusing:
                         continue
                     if not file_ref.includes_using_only and (
@@ -753,10 +759,12 @@ def _build_lineage(
             elif action == "restore" and saved:
                 dataset = saved.pop()
             else:
-                dataset = DataState(
-                    boundary=event.range, opened=action == "open_data",
-                    candidates=files.get(path, {}).copy(),
-                )
+                dataset = files[path].snapshot() if path in files else DataState()
+                dataset.boundary = event.range
+                dataset.opened = action == "open_data"
+                if target in dataset.labels:
+                    dataset.target_label_event = event_id
+                    state.target_labels[event_id] = dataset.labels[target]
             if action in ("restore", "restore_preserve") and target in dataset.labels:
                 if dataset.target_label_event is not None:
                     state.target_labels[dataset.target_label_event] = dataset.labels[target]
@@ -783,14 +791,16 @@ def _build_lineage(
             )
             dataset.mentions.setdefault(position.variable, []).append(mention)
             state.target_mentions.setdefault(position.variable, []).append(mention)
-        if include_labels and event.label_definition:
+        if include_labels and (event.label_definition or event.label_drops):
             _define_labels(project, state, dataset, execution, target)
         if event.kind == "records" and event.attributions:
             _apply_event(state, project, event_id, dataset, include_labels)
-            if event.label_name and target in dataset.labels:
-                if any(a.variable == target and a.kind == "labelled" for a in event.attributions):
-                    dataset.target_label_event = event_id
-                    state.target_labels[event_id] = dataset.labels[target]
+            attached = event.label_name and any(
+                a.variable == target and a.kind == "labelled" for a in event.attributions
+            )
+            if target in dataset.labels and (attached or target in event.renamed_from):
+                dataset.target_label_event = event_id
+                state.target_labels[event_id] = dataset.labels[target]
             binding = dataset.active.get(target)
             if binding and binding.event_id == event_id:
                 state.row_ids.update(dataset.row_ids)
@@ -817,15 +827,22 @@ def _define_labels(
 ) -> None:
     """Keep definitions local to this dataset, including edits after attachment."""
     event = execution.event
-    name = event.label_name
-    assert name and event.label_definition
-    occurrence = execution.occurrence.sequence if project.ordered else None
-    definition = event.label_definition.model_copy(update={"occurrence_sequence": occurrence})
-    earlier = dataset.definitions.get(name, []) if definition.mode in ("add", "modify") else []
-    definitions = [*earlier, definition]
-    dataset.definitions[name] = definitions
+    if event.label_drops:
+        if "_all" in event.label_drops:
+            dataset.definitions.clear()
+        else:
+            for name in event.label_drops:
+                dataset.definitions.pop(name, None)
+    else:
+        name = event.label_name
+        assert name and event.label_definition
+        occurrence = execution.occurrence.sequence if project.ordered else None
+        definition = event.label_definition.model_copy(update={"occurrence_sequence": occurrence})
+        earlier = dataset.definitions.get(name, []) if definition.mode in ("add", "modify") else []
+        dataset.definitions[name] = [*earlier, definition]
     for variable, label in dataset.labels.items():
-        if label.name != name:
+        definitions = dataset.definitions.get(label.name, [])
+        if definitions == label.definitions:
             continue
         updated = label.model_copy(update={"definitions": definitions})
         dataset.labels[variable] = updated
@@ -901,6 +918,10 @@ def _apply_event(
 
     # Each pair reads the names as they stood before this statement, even in a swap.
     prior_bindings = {key: dataset.active.get(key) for key in event.input_roles}
+    renamed_labels = {
+        new: dataset.labels[old].model_copy(update={"variable": new})
+        for new, old in event.renamed_from.items() if old in dataset.labels
+    }
     for old in event.renamed_from.values():
         dataset.removed.add(old)
         dataset.active.pop(old, None)
@@ -920,6 +941,8 @@ def _apply_event(
                     definitions=dataset.definitions.get(event.label_name, []),
                     occurrence_sequence=occurrence.sequence if project.ordered else None,
                 )
+        elif name in renamed_labels:
+            dataset.labels[name] = renamed_labels[name]
         elif kind == "dropped" or (kind == "created" and not event.conditional_creation):
             dataset.labels.pop(name, None)
         state.lifecycle_by_variable.setdefault(name, []).append(target.range)
@@ -1165,7 +1188,10 @@ def _select_derivation(
 ) -> tuple[list[str], list[ProvenanceEvent], list[ValueLabel]]:
     """Walk backward from every target event through time-bound value inputs."""
     ancestors: list[str] = []
-    labels = list(state.target_labels.values())
+    labels = []
+    for label in state.target_labels.values():
+        if label not in labels:
+            labels.append(label)
     seen_names = {variable}
     selected: dict[int, set[str]] = {}
     roots = state.lifecycle_event_ids_by_variable.get(variable, [])

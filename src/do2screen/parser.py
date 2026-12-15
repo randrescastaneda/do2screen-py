@@ -51,6 +51,7 @@ class ParsedEvent:
     keep_columns: tuple[str, ...] = ()
     label_name: str | None = None
     label_definition: LabelDefinition | None = None
+    label_drops: tuple[str, ...] = ()
     row_kind: str | None = None
     conditional_creation: bool = False
     reads_previous_value: bool = True
@@ -596,6 +597,7 @@ class Parser:
                 "no_variable_attribution",
                 {"command": canonical},
                 label_name=shape.label_name,
+                label_drops=shape.label_drops,
                 mentions_variables=not columns and shape.kind not in ("read", "label_definition"),
                 keep_columns=columns,
                 row_kind=row_kind,
@@ -844,6 +846,7 @@ class Parser:
         dataset_action: str | None = None,
         mentions_variables: bool = True,
         label_name: str | None = None,
+        label_drops: tuple[str, ...] = (),
         keep_columns: tuple[str, ...] = (),
         row_kind: str | None = None,
         dataset_file: grammar.DatasetFile | None = None,
@@ -874,6 +877,7 @@ class Parser:
                 keep_columns=keep_columns,
                 row_kind=row_kind,
                 label_name=label_name,
+                label_drops=label_drops,
                 label_definition=(
                     _label_definition(statement, line_range) if label_name else None
                 ),

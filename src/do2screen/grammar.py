@@ -183,6 +183,7 @@ class Shape:
     restricted: bool = False
     literal_varlist: bool = False
     label_name: str | None = None
+    label_drops: tuple[str, ...] = ()
 
 
 def rename_pairs(code: str) -> dict[str, str]:
@@ -623,6 +624,8 @@ def label_shape(code: str) -> Shape:
         return Shape("unsupported")
     word = tokens[0].text
     args = [token.text for token in tokens[1:_top_level_comma(tokens)]]
+    if word == "drop" and args and all(_IDENT_RE.fullmatch(arg) for arg in args):
+        return Shape("label_definition", label_drops=tuple(args))
     if len(word) >= 2 and "define".startswith(word):
         name = args[0] if args and _IDENT_RE.fullmatch(args[0]) else None
         return Shape("label_definition", label_name=name)
