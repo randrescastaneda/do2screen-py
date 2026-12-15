@@ -296,7 +296,7 @@ def literal_mentions(code: str) -> tuple[Mention, ...]:
     comma = _top_level_comma(args)
     qualifier = _qualifier_start(args[:comma])
     found = []
-    weight = False
+    weight_depth = 0
     depth = 0
     option = None
     for i, token in enumerate(args):
@@ -314,13 +314,13 @@ def literal_mentions(code: str) -> tuple[Mention, ...]:
             if not depth:
                 continue
             kind = "option"
-        elif word == "[" and i + 2 < comma and args[i + 2].text == "=":
-            weight = True
+        elif word == "[" and (weight_depth or (i + 2 < comma and args[i + 2].text == "=")):
+            weight_depth += 1
             continue
-        elif word == "]":
-            weight = False
+        elif word == "]" and weight_depth:
+            weight_depth -= 1
             continue
-        elif weight:
+        elif weight_depth:
             if following == "=":
                 continue
             kind = "weight"

@@ -54,3 +54,31 @@ def test_constructed_target_stays_unresolved(tmp_path):
     result = trace_files([path], "prey")
     assert not result.provenance_chunk.target_unresolved_mentions
     assert not result.ranges
+
+
+def test_self_reference_and_comment_do_not_hide_loop(tmp_path):
+    path = tmp_path / "self.do"
+    path.write_text("""local names y z // "comment"
+foreach v in `names' {
+    replace `v' = `v' + 1 if age < 5
+}
+""")
+    _, change = trace_files([path], "y").provenance_chunk.target_unresolved_mentions
+    assert change.possible_effect == "modified"
+    assert change.condition_inputs == ["age"]
+
+
+def test_declarations_and_confirmation_are_not_variable_changes(tmp_path):
+    path = tmp_path / "check.do"
+    path.write_text("""local names y z
+foreach v in `names' {
+    confirm variable `v'
+}
+cap mycmd x
+gen out = y
+""")
+    for name in ("names", "v", "variable", "mycmd"):
+        assert not trace_files([path], name).provenance_chunk.target_unresolved_mentions
+    report = render_markdown(trace_files([path], "out"))
+    assert "Read-only mentions" in report
+    assert "may affect its value" not in report

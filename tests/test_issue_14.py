@@ -47,3 +47,19 @@ def test_masked_and_nested_option_arguments(tmp_path):
     path.write_text('custom x if inlist(x, 1, 2), opt(max(y, z)) text("y") // y')
     (mention,) = trace_files([path], "y").provenance_chunk.target_unresolved_mentions
     assert mention.option_name == "opt"
+
+
+def test_failed_captured_selection_does_not_erase_definition(tmp_path):
+    path = tmp_path / "captured.do"
+    path.write_text("gen y = a\ncap keep z*\nkeep _all\ngen out = y")
+    result = trace_files([path], "out")
+    assert result.provenance_chunk.statements[-1].inputs[0].definition.start_line == 1
+    assert result.unresolved_blocks[0].context["reason"] == "conditional_column_selection"
+    assert all(a.variable != "_all" for a in result.attributed_ranges)
+
+
+def test_nested_index_does_not_end_weight(tmp_path):
+    path = tmp_path / "weights.do"
+    path.write_text("mycmd x if z == 1 [pw=wt[_n]+adjustment], order(y)")
+    (mention,) = trace_files([path], "adjustment").provenance_chunk.target_unresolved_mentions
+    assert mention.kind == "weight"

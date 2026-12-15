@@ -9,7 +9,7 @@ obtain one immutable physical-source record and replays its events separately.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from do2screen import grammar
@@ -214,7 +214,7 @@ class Parser:
         covered = [(start, end) for start, end, _, _ in claims]
         for start, end, reason, context in claims:
             members = [s for s in statements if start <= s.start_line <= end]
-            mentions = [item for s in members for item in grammar.literal_mentions(s.code)]
+            mentions = [item for s in members for item in self._mentions(s.code)]
             loop_body = None
             if reason == "macro_or_loop" and self.registry.available:
                 linked = self._loop_mentions(statements, members)
@@ -269,6 +269,34 @@ class Parser:
         _normalize_terminal_records(parsed)
         return parsed
 
+    def _mentions(self, code: str) -> tuple[grammar.Mention, ...]:
+        """Exclude command syntax and local declarations from variable positions."""
+        if not self.registry.available:
+            return grammar.literal_mentions(code)
+        try:
+            token, args, groups, _ = self._split_command(code)
+            if not token:
+                return grammar.literal_mentions(code)
+            canonical = self.registry.canonical_command(token)
+            if canonical:
+                if self.registry.command_role(canonical) == "local_macro":
+                    # The first argument declares the local itself.
+                    return tuple(
+                        replace(m, possible_effect="read_only")
+                        for m in grammar.literal_mentions(args)
+                    )
+                if self.registry.is_confirmation(canonical) and args.startswith("variable "):
+                    return grammar.literal_mentions(args)
+                words = args.split()
+                if (self.registry.is_control_flow(token) and len(words) >= 3
+                        and words[1] in ("in", "of") and words[-1] == "{"):
+                    # The first name is a loop counter, not a column.
+                    return grammar.literal_mentions(args) if words[1] == "in" else ()
+            grouped = tuple(grammar.Mention(name, "varlist") for name in groups)
+            return grouped + grammar.literal_mentions(f"{token} {args}")
+        except RegistryIncompatibilityError:
+            return grammar.literal_mentions(code)
+
     def _loop_mentions(
         self, statements: list[Statement], members: list[Statement]
     ) -> list[grammar.Mention]:
@@ -310,8 +338,9 @@ class Parser:
                 and arguments[0].text == iterator):
             # Examine the assignment tail only. A composite target or any
             # other macro makes the effect indeterminate.
-            tail = args[arguments[0].end:]
-            if len(arguments) < 2 or arguments[1].text != "=" or grammar.is_macro(tail):
+            if len(arguments) < 2 or arguments[1].text != "=":
+                return []
+            if any(grammar.is_macro(t.text) and t.text != iterator for t in arguments[2:]):
                 return []
             effect = "modified"
             conditions = tuple(grammar.analyze(args).qualifier_sources)
@@ -558,7 +587,17 @@ class Parser:
         renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
         columns = grammar.keep_columns(rest) if role == "keep_listed" else ()
         if columns:
-            literals = [name for name in columns if "*" not in name and "?" not in name]
+            if captured and "_all" not in columns:
+                # A missing column or unmatched pattern can cancel the whole selection.
+                self._record_unresolved(
+                    parsed, statement, "unsupported_syntax",
+                    {"command": canonical, "reason": "conditional_column_selection"},
+                    mentions_variables=False,
+                )
+                return
+            literals = [
+                name for name in columns if name != "_all" and "*" not in name and "?" not in name
+            ]
             dispositions = ([], literals)
         elif renamed_from:
             dispositions = (_pairs(list(renamed_from), "created"), list(renamed_from.values()))
@@ -885,7 +924,7 @@ class Parser:
                     ()
                     if not mentions_variables or dataset_action
                     or reason == "unresolved_include" or "include" in context
-                    else grammar.literal_mentions(statement.code)
+                    else self._mentions(statement.code)
                 ),
                 statement_text=_statement_text(line_range),
             )

@@ -186,8 +186,14 @@ def _input_description(evidence: StatementInput) -> str:
         source += f" after the dataset changed at {_location(evidence.dataset_boundary)}"
     warning = ""
     if evidence.unresolved_mentions:
-        places = ", ".join(_mention_location(item) for item in evidence.unresolved_mentions)
-        warning = f" Unresolved code also names {name} at {places} and may affect its value."
+        uncertain = [m for m in evidence.unresolved_mentions if m.possible_effect != "read_only"]
+        if uncertain:
+            places = ", ".join(_mention_location(item) for item in uncertain)
+            warning = f" Unresolved code also names {name} at {places} and may affect its value."
+        reads = [m for m in evidence.unresolved_mentions if m.possible_effect == "read_only"]
+        if reads:
+            places = ", ".join(_mention_location(item) for item in reads)
+            warning += f" Read-only mentions of {name} at {places}."
     return f"- {role} input {name} — {source}.{warning}"
 
 
