@@ -768,3 +768,31 @@ def split_command(code: str) -> tuple[str | None, str]:
 def is_label_code(word: str) -> bool:
     """Value labels use integer codes or a Stata missing value."""
     return bool(re.fullmatch(r"-?[0-9]+|\.[a-z]?", word))
+
+
+def label_entries(text: str) -> tuple[str, dict[str, str]]:
+    """Read literal pairs from a comment-free definition, leaving macro text unknown."""
+    words = re.findall(r"""`".*?"'|"[^"]*"|,|[^\s,"]+""", text)
+    mode = "define"
+    if "," in words:
+        comma = words.index(",")
+        for option in words[comma + 1:]:
+            if "add".startswith(option):
+                mode = "add"
+            elif option in ("modify", "replace"):
+                mode = option
+        words = words[:comma]
+    pairs = {}
+    index = next((i for i, word in enumerate(words) if is_label_code(word)), len(words))
+    while index + 1 < len(words):
+        code, value = words[index:index + 2]
+        if not is_label_code(code):
+            break
+        if value.startswith('`"') and value.endswith('"\''):
+            value = value[2:-2]
+        elif value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if not re.search(r"\$[a-zA-Z_{]|`", value):
+            pairs[code] = value
+        index += 2
+    return mode, pairs

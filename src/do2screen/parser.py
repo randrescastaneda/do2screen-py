@@ -289,7 +289,7 @@ class Parser:
             if not command or self.registry.command_role(command) != "local_macro":
                 break
             parts = grammar.literal_list(arguments)
-            if declaration.brace_stack or not parts or '"' in declaration.raw:
+            if declaration.brace_stack or not parts or '"' in declaration.uncommented:
                 break
             if words[3] == f"`{parts[0]}'":
                 names = parts[1:]
@@ -500,7 +500,9 @@ class Parser:
             )
             return
 
-        file_ref = grammar.dataset_file(statement.raw, command_token, role) if role else None
+        file_ref = (
+            grammar.dataset_file(statement.uncommented, command_token, role) if role else None
+        )
         action = _dataset_action(role, rest)
         if action == "save_data" and statement.brace_stack:
             # The enclosing block may never execute. Its save cannot establish a snapshot.
@@ -953,47 +955,7 @@ def _pairs(items: list[str], kind: str) -> list[tuple[str, str]]:
 
 def _label_definition(statement: Statement, location: LineRange) -> LabelDefinition:
     """Read literal code/text pairs using the scanner to exclude commented text."""
-    raw, mask = statement.raw, statement.raw_mask
-    pairs = {}
-    index = 0
-    while index < len(raw):
-        if mask[index] == "C" or raw[index].isspace():
-            index += 1
-            continue
-        if raw.startswith("//", index):
-            break
-        if raw.startswith("/*", index):
-            close = raw.find("*/", index + 2)
-            if close < 0:
-                break
-            index = close + 2
-            continue
-        compound = raw.startswith('`"', index)
-        if raw[index] != '"' and not compound:
-            index += 1
-            continue
-        start = index + (2 if compound else 1)
-        end_quote = "\"'" if compound else '"'
-        close = raw.find(end_quote, start)
-        if close < 0:
-            break
-        text = raw[start:close]
-        end = index
-        while end and raw[end - 1].isspace():
-            end -= 1
-        begin = end
-        while begin and not raw[begin - 1].isspace():
-            begin -= 1
-        code = raw[begin:end]
-        if grammar.is_label_code(code) and "`" not in text and "$" not in text:
-            pairs[code] = text
-        index = close + len(end_quote)
-    mode = "define"
-    _, comma, options = statement.code.partition(",")
-    if comma:
-        for option in options.split():
-            if option in ("modify", "add", "replace"):
-                mode = option
+    mode, pairs = grammar.label_entries(statement.uncommented)
     return LabelDefinition(range=location, mode=mode, pairs=pairs)
 
 

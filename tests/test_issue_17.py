@@ -71,3 +71,18 @@ lab def flags 2 "Extra", add
 """)
     (label,) = trace(path, "y", include_labels=True).provenance_chunk.value_labels
     assert [d.pairs for d in label.definitions] == [{"1": "Original"}, {"2": "Extra"}]
+
+
+def test_literal_text_across_comments_and_short_add(tmp_path):
+    path = tmp_path / "literal.do"
+    path.write_text("""#delimit ;
+lab def flags 0 No 1 Yes // 8 "comment"
+  2 /* note */ "Maybe";
+lab def flags 3 "$5" 4 "Price $" 5 "$dynamic", a;
+lab val y flags;
+""")
+    (label,) = trace(path, "y", include_labels=True).provenance_chunk.value_labels
+    assert [(d.mode, d.pairs) for d in label.definitions] == [
+        ("define", {"0": "No", "1": "Yes", "2": "Maybe"}),
+        ("add", {"3": "$5", "4": "Price $"}),
+    ]
