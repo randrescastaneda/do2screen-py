@@ -206,6 +206,8 @@ class UnresolvedMention(BaseModel):
 
     range: LineRange
     occurrence_sequence: int | None = None
+    kind: Literal["varlist", "condition", "weight", "option", "loop"] | None = None
+    option_name: str | None = None
 
 
 class StatementInput(BaseModel):

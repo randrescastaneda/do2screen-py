@@ -271,10 +271,67 @@ def _variable_like_sequence(tokens: list[Token], stop: int) -> list[str]:
     return seen
 
 
-def literal_mentions(code: str) -> tuple[str, ...]:
-    """Candidate variable names in masked command arguments, without expanding macros."""
-    arguments = tokenize(code)[1:]
-    return tuple(_variable_like_sequence(arguments, len(arguments)))
+@dataclass(frozen=True)
+class Mention:
+    variable: str
+    kind: str
+    option_name: str | None = None
+
+
+def literal_mentions(code: str) -> tuple[Mention, ...]:
+    """Locate literal names without inferring the effect of an unknown command."""
+    args = tokenize(code)[1:]
+    comma = _top_level_comma(args)
+    qualifier = _qualifier_start(args[:comma])
+    found = []
+    weight = False
+    depth = 0
+    option = None
+    for i, token in enumerate(args):
+        word = token.text
+        following = args[i + 1].text if i + 1 < len(args) else ""
+        if i > comma:
+            if word == "(":
+                if not depth:
+                    option = args[i - 1].text
+                depth += 1
+            elif word == ")":
+                depth = max(0, depth - 1)
+                if not depth:
+                    option = None
+            if not depth:
+                continue
+            kind = "option"
+        elif word == "[" and i + 2 < comma and args[i + 2].text == "=":
+            weight = True
+            continue
+        elif word == "]":
+            weight = False
+            continue
+        elif weight:
+            if following == "=":
+                continue
+            kind = "weight"
+        elif i >= qualifier:
+            if word in ("if", "in"):
+                continue
+            kind = "condition"
+        else:
+            kind = "varlist"
+        if following != "(" and not is_macro(word):
+            found.extend(Mention(name, kind, option) for name in normalize_vars(word))
+    return tuple(dict.fromkeys(found))
+
+
+def keep_columns(code: str) -> tuple[str, ...]:
+    """Accept only literal names and simple Stata column patterns."""
+    words = code.split()
+    if any(
+        word in ("if", "in") or not re.fullmatch(r"[A-Za-z_*?][A-Za-z0-9_*?]*", word)
+        for word in words
+    ):
+        return ()
+    return tuple(words)
 
 
 def _top_level_comma(tokens: list[Token]) -> int:

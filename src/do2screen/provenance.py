@@ -189,6 +189,9 @@ def _mention_location(mention: UnresolvedMention) -> str:
     location = _location(mention.range)
     if mention.occurrence_sequence is not None:
         location += f" (occurrence {mention.occurrence_sequence})"
+    if mention.kind:
+        detail = _inline(mention.option_name) + " option" if mention.option_name else mention.kind
+        location += f" ({detail})"
     return location
 
 

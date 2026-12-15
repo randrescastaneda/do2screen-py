@@ -14,6 +14,7 @@ import json
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 
 from do2screen.ingest import IngestionSpec
 from do2screen.models import (
@@ -688,17 +689,6 @@ def _build_lineage(
             elif action == "discard":
                 if saved:
                     saved.pop()
-            elif action == "keep_listed":
-                retained = set(event.parent_variables)
-                dataset.candidates = {
-                    key: value for key, value in dataset.candidates.items() if key in retained
-                }
-                dataset.mentions = {
-                    key: value for key, value in dataset.mentions.items() if key in retained
-                }
-                dataset.active = {
-                    name: value for name, value in dataset.active.items() if name in retained
-                }
             elif action == "restore_preserve" and saved:
                 dataset = saved[-1].snapshot()
             elif action == "restore" and saved:
@@ -709,14 +699,20 @@ def _build_lineage(
                     candidates=files.get(path, {}).copy(),
                 )
             state.datasets[scope] = dataset
-        if event.mentioned_names:
+        if event.keep_columns and "_all" not in event.keep_columns:
+            for inventory in (dataset.active, dataset.candidates, dataset.mentions):
+                for name in list(inventory):
+                    if not any(fnmatchcase(name, pattern) for pattern in event.keep_columns):
+                        del inventory[name]
+        for position in event.mentions:
             mention = UnresolvedMention(
                 range=event.range,
                 occurrence_sequence=execution.occurrence.sequence if project.ordered else None,
+                kind=position.kind,
+                option_name=position.option_name,
             )
-            for name in event.mentioned_names:
-                dataset.mentions.setdefault(name, []).append(mention)
-                state.target_mentions.setdefault(name, []).append(mention)
+            dataset.mentions.setdefault(position.variable, []).append(mention)
+            state.target_mentions.setdefault(position.variable, []).append(mention)
         if event.kind == "records" and event.attributions:
             _apply_event(state, project, event_id, dataset, include_labels)
 

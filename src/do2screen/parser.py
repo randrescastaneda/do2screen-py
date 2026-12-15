@@ -45,10 +45,15 @@ class ParsedEvent:
     statement_text: str | None = None
     dataset_action: str | None = None
     dataset_file: grammar.DatasetFile | None = None
-    mentioned_names: tuple[str, ...] = ()
+    mentions: tuple[grammar.Mention, ...] = ()
+    keep_columns: tuple[str, ...] = ()
     conditional_creation: bool = False
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def mentioned_names(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(item.variable for item in self.mentions))
 
 
 @dataclass
@@ -208,7 +213,7 @@ class Parser:
                 end_line=end,
                 reason=reason,
                 context=context,
-                mentioned_names=tuple(
+                mentions=tuple(
                     dict.fromkeys(
                         name
                         for statement in statements
@@ -484,7 +489,11 @@ class Parser:
             return
 
         renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
-        if renamed_from:
+        columns = grammar.keep_columns(rest) if role == "keep_listed" else ()
+        if columns:
+            literals = [name for name in columns if "*" not in name and "?" not in name]
+            dispositions = ([], literals)
+        elif renamed_from:
             dispositions = (_pairs(list(renamed_from), "created"), list(renamed_from.values()))
         else:
             dispositions = self._apply_effect(effect, shape, role)
@@ -513,7 +522,8 @@ class Parser:
                 statement,
                 "no_variable_attribution",
                 {"command": canonical},
-                mentions_variables=shape.kind not in ("read", "label_definition"),
+                mentions_variables=not columns and shape.kind not in ("read", "label_definition"),
+                keep_columns=columns,
                 dataset_action="merge_data" if role == "merge" and file_ref else None,
                 dataset_file=file_ref,
             )
@@ -524,14 +534,8 @@ class Parser:
             targets,
             input_roles,
             dataset_file=file_ref,
-            dataset_action=(
-                "keep_listed"
-                if role == "keep_listed"
-                and shape.targets
-                and shape.literal_varlist
-                and not shape.restricted
-                else "merge_data" if role == "merge" and file_ref else None
-            ),
+            keep_columns=columns,
+            dataset_action="merge_data" if role == "merge" and file_ref else None,
             conditional_creation=captured and effect == "creates",
             renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
@@ -609,6 +613,7 @@ class Parser:
         targets: list[tuple[str, str]],
         input_roles: dict[str, list[str]],
         *,
+        keep_columns: tuple[str, ...],
         conditional_creation: bool,
         renamed_from: dict[str, str],
         reads_previous_value: bool,
@@ -663,6 +668,7 @@ class Parser:
                 parent_variables=list(input_roles),
                 input_roles=input_roles,
                 statement_text=_statement_text(line_range),
+                keep_columns=keep_columns,
                 conditional_creation=conditional_creation,
                 reads_previous_value=reads_previous_value,
                 renamed_from=renamed_from,
@@ -756,6 +762,7 @@ class Parser:
         *,
         dataset_action: str | None = None,
         mentions_variables: bool = True,
+        keep_columns: tuple[str, ...] = (),
         dataset_file: grammar.DatasetFile | None = None,
     ) -> None:
         line_range = self._line_range(
@@ -781,7 +788,8 @@ class Parser:
                 kind="unresolved",
                 dataset_action=dataset_action,
                 dataset_file=dataset_file,
-                mentioned_names=(
+                keep_columns=keep_columns,
+                mentions=(
                     ()
                     if not mentions_variables or dataset_action
                     or reason == "unresolved_include" or "include" in context
@@ -800,7 +808,7 @@ class Parser:
         reason: str,
         context: dict[str, str],
         statement: str | None = None,
-        mentioned_names: tuple[str, ...] = (),
+        mentions: tuple[grammar.Mention, ...] = (),
     ) -> None:
         line_range = self._line_range(parsed, start_line, end_line)
         block = UnresolvedBlock(
@@ -816,7 +824,7 @@ class Parser:
                 range=line_range,
                 unresolved=block,
                 kind="unresolved",
-                mentioned_names=mentioned_names,
+                mentions=mentions,
             )
         )
 
