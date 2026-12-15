@@ -138,12 +138,28 @@ class ValueBinding:
 
 
 @dataclass
+class ExternalColumns:
+    """An input file can supply unknown columns until a later selection rules them out."""
+
+    boundary: LineRange
+    allowed: frozenset[str] | None = None
+    removed: set[str] = field(default_factory=set)
+    retained: list[tuple[str, ...]] = field(default_factory=list)
+
+    def permits(self, name: str) -> bool:
+        if name in self.removed or (self.allowed is not None and name not in self.allowed):
+            return False
+        return all(
+            any(fnmatchcase(name, pattern) for pattern in columns)
+            for columns in self.retained
+        )
+
+
+@dataclass
 class DataState:
     active: dict[str, ValueBinding] = field(default_factory=dict)
     boundary: LineRange | None = None
-    opened: bool = False
-    removed: set[str] = field(default_factory=set)
-    retained: list[tuple[str, ...]] = field(default_factory=list)
+    external: list[ExternalColumns] = field(default_factory=list)
     target_label_event: int | None = None
     mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
 
@@ -154,15 +170,8 @@ class DataState:
     definitions: dict[str, list[LabelDefinition]] = field(default_factory=dict)
     labels: dict[str, ValueLabel] = field(default_factory=dict)
 
-    def might_have_column(self, name: str) -> bool:
-        if self.origins(name):
-            return True
-        if not self.opened or name in self.removed:
-            return False
-        return all(
-            any(fnmatchcase(name, pattern) for pattern in columns)
-            for columns in self.retained
-        )
+    def external_source(self, name: str) -> LineRange | None:
+        return next((item.boundary for item in self.external if item.permits(name)), None)
 
     def origins(self, name: str) -> tuple[int, ...]:
         binding = self.active.get(name)
@@ -174,9 +183,10 @@ class DataState:
         return DataState(
             active=self.active.copy(),
             boundary=self.boundary,
-            opened=self.opened,
-            removed=self.removed.copy(),
-            retained=self.retained.copy(),
+            external=[
+                replace(item, removed=item.removed.copy(), retained=item.retained.copy())
+                for item in self.external
+            ],
             target_label_event=self.target_label_event,
             mentions={name: locations.copy() for name, locations in self.mentions.items()},
             candidates=self.candidates.copy(),
@@ -719,7 +729,7 @@ def _build_lineage(
             if action == "invalidate_saved_paths":
                 files.clear()
             elif action == "save_data":
-                if target in dataset.active:
+                if dataset.origins(target):
                     state.row_ids.update(dataset.row_ids)
                     dataset.saved_target = True
                 if path is None:
@@ -736,6 +746,8 @@ def _build_lineage(
             elif action in ("merge_data", "append_data"):
                 if file_ref is not None and not file_ref.includes_master_values:
                     dataset = DataState(boundary=event.range)
+                if file_ref and (file_ref.includes_matches or file_ref.includes_using_only):
+                    dataset.external.append(ExternalColumns(event.range, file_ref.keepusing))
                 incoming_file = files.get(path)
                 origins = incoming_file.candidates if incoming_file else {}
                 for name, incoming in origins.items():
@@ -761,7 +773,8 @@ def _build_lineage(
             else:
                 dataset = files[path].snapshot() if path in files else DataState()
                 dataset.boundary = event.range
-                dataset.opened = action == "open_data"
+                if action == "open_data":
+                    dataset.external.append(ExternalColumns(event.range))
                 if target in dataset.labels:
                     dataset.target_label_event = event_id
                     state.target_labels[event_id] = dataset.labels[target]
@@ -772,7 +785,8 @@ def _build_lineage(
         if event.row_kind:
             dataset.row_ids.append(event_id)
         if event.keep_columns and "_all" not in event.keep_columns:
-            dataset.retained.append(event.keep_columns)
+            for item in dataset.external:
+                item.retained.append(event.keep_columns)
             literals = set(event.keep_columns)
             patterns = [word for word in literals if "*" in word or "?" in word]
             for inventory in (dataset.active, dataset.candidates, dataset.mentions, dataset.labels):
@@ -807,7 +821,7 @@ def _build_lineage(
                 dataset.saved_target = False
 
     for dataset in state.datasets.values():
-        if target in dataset.active and not dataset.saved_target:
+        if dataset.origins(target) and not dataset.saved_target:
             state.row_ids.update(dataset.row_ids)
     if project.mode == "legacy":
         return state
@@ -861,6 +875,7 @@ def _input_link(
 ) -> InputLink:
     binding = dataset.active.get(name)
     definition = project.execution_events[binding.event_id] if binding else None
+    boundary = dataset.external_source(name) or dataset.boundary
     status = "external"
     if definition is not None:
         status = "located"
@@ -868,7 +883,7 @@ def _input_link(
         status = "external"
     elif unordered:
         status = "unordered"
-    elif unbound and dataset.boundary is None:
+    elif unbound and boundary is None:
         status = "unbound"
     return InputLink(
         StatementInput(
@@ -883,7 +898,7 @@ def _input_link(
             ),
             status=status,
             unresolved_mentions=dataset.mentions.get(name, []),
-            dataset_boundary=dataset.boundary if definition is None else None,
+            dataset_boundary=boundary if definition is None else None,
         ),
         binding.event_id if binding else None,
         binding.label_event if binding else None,
@@ -905,7 +920,11 @@ def _apply_event(
     links: list[InputLink] = []
     for reference in references:
         name = reference.variable
-        unbound = not dataset.origins(name) and name in state.known_variables
+        unbound = (
+            not dataset.origins(name)
+            and name in state.known_variables
+            and not dataset.external_source(name)
+        )
         unordered = unbound and bool(state.cross_root_candidates.get((occurrence.root_order, name)))
         if unordered:
             state.unordered_cross_file_references.append((occurrence, reference))
@@ -923,7 +942,8 @@ def _apply_event(
         for new, old in event.renamed_from.items() if old in dataset.labels
     }
     for old in event.renamed_from.values():
-        dataset.removed.add(old)
+        for item in dataset.external:
+            item.removed.add(old)
         dataset.active.pop(old, None)
         dataset.candidates.pop(old, None)
         dataset.mentions.pop(old, None)
@@ -961,8 +981,17 @@ def _apply_event(
             and not any(link.input.variable == name for link in inputs)
         ):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
-        if event.conditional_creation and dataset.might_have_column(name):
-            inputs.append(_input_link(project, dataset, name, "previous_value"))
+        if event.conditional_creation:
+            if previous:
+                # The attempted creation remains visible in the target history.
+                # A known existing variable prevents the assignment from running.
+                state.links[event_id, name] = [
+                    _input_link(project, dataset, name, "previous_value")
+                ]
+                previous.context.lifecycle_ranges.append(target.range)
+                continue
+            if dataset.origins(name) or dataset.external_source(name):
+                inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
         if kind != "labelled":
             dataset.candidates.pop(name, None)
@@ -991,7 +1020,8 @@ def _apply_event(
         elif kind == "labelled" and previous:
             dataset.active[name] = ValueBinding(previous.context, previous.event_id, event_id)
         elif kind == "dropped":
-            dataset.removed.add(name)
+            for item in dataset.external:
+                item.removed.add(name)
             dataset.mentions.pop(name, None)
             dataset.active.pop(name, None)
 

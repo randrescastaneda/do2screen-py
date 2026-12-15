@@ -49,3 +49,23 @@ def test_explicitly_removed_column_cannot_supply_a_prior_value(tmp_path, removal
     path = tmp_path / "removed.do"
     path.write_text(f'use "in.dta"\n{removal}\ncap gen y = .')
     assert trace(path, "y").provenance_chunk.statements[-1].inputs == []
+
+
+def test_capture_cannot_replace_a_known_definition(tmp_path):
+    path = tmp_path / "existing.do"
+    path.write_text("gen y = x\npreserve\ndrop y\nrestore\ncap gen y = z\ngen out = y")
+    result = trace_files([path], "out")
+    assert result.ancestors == ["y", "x"]
+    assert result.provenance_chunk.statements[-1].inputs[0].definition.start_line == 1
+    attempt = trace(path, "y").provenance_chunk.statements[-1]
+    assert attempt.effects[0].conditional
+    assert [(i.role, i.variable) for i in attempt.inputs] == [("previous_value", "y")]
+
+
+@pytest.mark.parametrize("option", ["keep(match) keepusing(y)", "keep(using)"])
+def test_merge_can_restore_dropped_input(tmp_path, option):
+    path = tmp_path / "merged.do"
+    path.write_text(f"use in.dta\ndrop y\nmerge m:1 id using other.dta, {option}\ncap gen y = .")
+    (prior,) = trace_files([path], "y").provenance_chunk.statements[-1].inputs
+    assert prior.status == "external"
+    assert prior.dataset_boundary.start_line == 3

@@ -548,7 +548,7 @@ def format_variables(code: str) -> list[str] | None:
 
 @dataclass(frozen=True)
 class DatasetFile:
-    path: str
+    path: str | None
     keepusing: frozenset[str] | None = None
     includes_using_only: bool = True
     includes_matches: bool = True
@@ -556,7 +556,7 @@ class DatasetFile:
     kept_rows: tuple[str, ...] = ()
 
 
-def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
+def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile | None:
     """Accept only options whose effect on the incoming columns and rows is known."""
     columns = None
     results = {"1", "2", "3"}
@@ -591,6 +591,15 @@ def _merge_file(path: str, options: str, keys: list[str]) -> DatasetFile | None:
         path, kept_rows=kept_rows, keepusing=columns, includes_using_only="2" in results,
         includes_matches="3" in results, includes_master_values=bool(results & {"1", "3"}),
     )
+
+
+def merge_options(code: str, keys: list[str]) -> DatasetFile | None:
+    """Keep known row/column options even if the path cannot establish a file link."""
+    tokens = tokenize(code)
+    comma = _top_level_comma(tokens)
+    if comma == len(tokens):
+        return None
+    return _merge_file(None, code[tokens[comma].end:].strip(), keys)
 
 
 def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:

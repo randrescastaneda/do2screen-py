@@ -49,3 +49,27 @@ def test_unordered_files_and_ordinary_merge_do_not_supply_filters(tmp_path):
     (row,) = trace_directory(tmp_path, "y").provenance_chunk.row_events
     assert row.kind == "keep in"
     assert row.occurrence_sequence is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "quietly merge m:1 id using b.dta, keep(match)",
+        'merge m:1 id using "$dir/b.dta", keep(match)',
+        "merge m:1 id using b.dta, keep(match) /* note */",
+        "merge m:1 id using `path', keep(match)",
+    ],
+)
+def test_filter_does_not_need_a_known_file_link(tmp_path, command):
+    path = tmp_path / "options.do"
+    path.write_text(f"{command}\ngen y = x")
+    (row,) = trace(path, "y").provenance_chunk.row_events
+    assert row.kind == "merge keep(match)"
+
+
+@pytest.mark.parametrize("save", ["", "save b.dta"])
+def test_reloaded_target_keeps_later_filters(tmp_path, save):
+    path = tmp_path / "reloaded.do"
+    path.write_text(f"gen y=x\nsave a.dta\nuse a.dta, clear\nkeep if a\n{save}")
+    (row,) = trace(path, "y").provenance_chunk.row_events
+    assert row.condition_inputs == ["a"]

@@ -553,12 +553,18 @@ class Parser:
             shape = grammar.label_shape(rest)
         else:
             shape = grammar.analyze(rest)
+        row_kind = None
+        if role == "merge" and shape.kind == "restructure":
+            file_ref = file_ref or grammar.merge_options(rest, shape.sources)
+            if file_ref and file_ref.kept_rows:
+                row_kind = f"{canonical} keep({' '.join(file_ref.kept_rows)})"
         if shape.has_macro or self._contains_macro(statement.code):
             self._record_unresolved(
                 parsed,
                 statement,
                 "macro_or_loop",
                 {"enclosing_block": "none"},
+                row_kind=row_kind,
             )
             return
         if role == "user_written_unmodeled":
@@ -622,13 +628,10 @@ class Parser:
                 roles = input_roles.setdefault(name, [])
                 if input_role not in roles:
                     roles.append(input_role)
-        row_kind = None
         if role in ("keep_listed", "drop_listed") and shape.restricted:
             qualifier = grammar.tokenize(rest)[0].text
             if qualifier in ("if", "in"):
                 row_kind = f"{canonical} {qualifier}"
-        elif role == "merge" and file_ref and file_ref.kept_rows:
-            row_kind = f"{canonical} keep({' '.join(file_ref.kept_rows)})"
         if not targets and not input_roles:
             self._record_unresolved(
                 parsed,
