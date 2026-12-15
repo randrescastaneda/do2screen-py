@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
 from do2screen.models import (
@@ -41,6 +41,7 @@ class ProvenanceEvent:
     inputs: tuple[StatementInput, ...] | None = None
     statement_text: str | None = None
     conditional_creation: bool = False
+    renamed_from: dict[str, str] = field(default_factory=dict)
 
 
 def build_provenance_chunk(
@@ -86,6 +87,7 @@ def build_provenance_chunk(
                     variable=attribution.variable,
                     kind=cast(LifecycleKind, kind),
                     conditional=event.conditional_creation and kind == "created",
+                    renamed_from=event.renamed_from.get(attribution.variable),
                 )
             )
             variables_with_ranges.add(attribution.variable)

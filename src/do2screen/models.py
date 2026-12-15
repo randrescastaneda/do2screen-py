@@ -197,6 +197,7 @@ class VariableEffect(BaseModel):
     variable: str
     kind: LifecycleKind
     conditional: bool = False
+    renamed_from: str | None = None
 
 
 class UnresolvedMention(BaseModel):

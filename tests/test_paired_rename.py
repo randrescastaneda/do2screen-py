@@ -31,6 +31,7 @@ def test_community_rename_uses_only_its_own_source(tmp_path, registry):
         return
     assert not report.unresolved_blocks
     assert report.ancestors == ["y", "b"]
+    assert report.provenance_chunk.statements[1].effects[0].renamed_from == "b"
     assert [s.range.start_line for s in report.provenance_chunk.statements] == [2, 3, 5]
 
 

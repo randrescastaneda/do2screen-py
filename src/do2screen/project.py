@@ -1289,6 +1289,7 @@ def _project_provenance_events(
                     ),
                     statement_text=execution.event.statement_text,
                     conditional_creation=execution.event.conditional_creation,
+                    renamed_from=execution.event.renamed_from,
                     occurrence_sequence=(
                         execution.occurrence.sequence if project.ordered else None
                     ),
