@@ -285,7 +285,8 @@ class Parser:
         names = []
         for declaration in reversed(statements[:index]):
             token, arguments = grammar.split_command(declaration.code)
-            if not token or self.registry.command_role(token) != "local_macro":
+            command = self.registry.canonical_command(token) if token else None
+            if not command or self.registry.command_role(command) != "local_macro":
                 break
             parts = grammar.literal_list(arguments)
             if declaration.brace_stack or not parts or '"' in declaration.raw:
@@ -313,7 +314,7 @@ class Parser:
                 return []
             effect = "modified"
             conditions = tuple(grammar.analyze(args).qualifier_sources)
-        elif (canonical == self.registry.canonical_command("confirm")
+        elif (self.registry.is_confirmation(canonical)
               and args.split() == ["variable", iterator]):
             effect = "read_only"
         else:
@@ -580,8 +581,10 @@ class Parser:
                 if input_role not in roles:
                     roles.append(input_role)
         row_kind = None
-        if role in ("keep_listed", "drop_listed") and shape.restricted and not shape.targets:
-            row_kind = f"{canonical} {grammar.tokenize(rest)[0].text}"
+        if role in ("keep_listed", "drop_listed") and shape.restricted:
+            qualifier = grammar.tokenize(rest)[0].text
+            if qualifier in ("if", "in"):
+                row_kind = f"{canonical} {qualifier}"
         elif role == "merge" and file_ref and file_ref.kept_rows:
             row_kind = f"{canonical} keep({' '.join(file_ref.kept_rows)})"
         if not targets and not input_roles:

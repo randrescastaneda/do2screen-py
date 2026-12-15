@@ -58,3 +58,16 @@ def test_detaching_a_label_prevents_later_inputs_inheriting_it(tmp_path):
     path = tmp_path / "detach.do"
     path.write_text('lab def flags 1 "Yes"\nlab val x flags\nlab val x .\ngen y = x')
     assert not trace(path, "y", include_labels=True).provenance_chunk.value_labels
+
+
+def test_restoring_data_restores_the_original_label_set(tmp_path):
+    path = tmp_path / "restored.do"
+    path.write_text("""lab def flags 1 "Original"
+lab val y flags
+preserve
+lab def flags 1 "Temporary", modify
+restore
+lab def flags 2 "Extra", add
+""")
+    (label,) = trace(path, "y", include_labels=True).provenance_chunk.value_labels
+    assert [d.pairs for d in label.definitions] == [{"1": "Original"}, {"2": "Extra"}]

@@ -33,3 +33,10 @@ def test_quiet_creation_and_cleared_data_have_no_prior_input(tmp_path):
     quiet, cleared = trace(path, "y").provenance_chunk.statements
     assert not quiet.effects[0].conditional
     assert quiet.inputs == cleared.inputs == []
+
+
+@pytest.mark.parametrize("removal", ["drop y", "keep x v*", "rename y x"])
+def test_explicitly_removed_column_cannot_supply_a_prior_value(tmp_path, removal):
+    path = tmp_path / "removed.do"
+    path.write_text(f'use "in.dta"\n{removal}\ncap gen y = .')
+    assert trace(path, "y").provenance_chunk.statements[-1].inputs == []

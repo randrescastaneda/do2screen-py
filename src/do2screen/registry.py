@@ -174,6 +174,10 @@ class RegistryAdapter:
         check = getattr(self._require(), "is_control_flow", None)
         return bool(check and check(token))
 
+    def is_confirmation(self, canonical: str) -> bool:
+        """Match only the registry's confirmation command, including aliases."""
+        return canonical == self.canonical_command("confirm")
+
     def suppresses_errors(self, prefix: str) -> bool:
         """Compare registry identities so all registered prefix spellings work."""
         canonical = self.canonical_command(prefix)

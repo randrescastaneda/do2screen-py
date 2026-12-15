@@ -142,6 +142,9 @@ class DataState:
     active: dict[str, ValueBinding] = field(default_factory=dict)
     boundary: LineRange | None = None
     opened: bool = False
+    removed: set[str] = field(default_factory=set)
+    retained: list[tuple[str, ...]] = field(default_factory=list)
+    target_label_event: int | None = None
     mentions: dict[str, list[UnresolvedMention]] = field(default_factory=dict)
 
     # A dataset operation can provide several plausible earlier value events.
@@ -150,6 +153,16 @@ class DataState:
     saved_target: bool = False
     definitions: dict[str, list[LabelDefinition]] = field(default_factory=dict)
     labels: dict[str, ValueLabel] = field(default_factory=dict)
+
+    def might_have_column(self, name: str) -> bool:
+        if self.origins(name):
+            return True
+        if not self.opened or name in self.removed:
+            return False
+        return all(
+            any(fnmatchcase(name, pattern) for pattern in columns)
+            for columns in self.retained
+        )
 
     def origins(self, name: str) -> tuple[int, ...]:
         binding = self.active.get(name)
@@ -162,6 +175,9 @@ class DataState:
             active=self.active.copy(),
             boundary=self.boundary,
             opened=self.opened,
+            removed=self.removed.copy(),
+            retained=self.retained.copy(),
+            target_label_event=self.target_label_event,
             mentions={name: locations.copy() for name, locations in self.mentions.items()},
             candidates=self.candidates.copy(),
             row_ids=self.row_ids.copy(),
@@ -741,13 +757,19 @@ def _build_lineage(
                     boundary=event.range, opened=action == "open_data",
                     candidates=files.get(path, {}).copy(),
                 )
+            if action in ("restore", "restore_preserve") and target in dataset.labels:
+                if dataset.target_label_event is not None:
+                    state.target_labels[dataset.target_label_event] = dataset.labels[target]
             state.datasets[scope] = dataset
         if event.row_kind:
             dataset.row_ids.append(event_id)
         if event.keep_columns and "_all" not in event.keep_columns:
+            dataset.retained.append(event.keep_columns)
+            literals = set(event.keep_columns)
+            patterns = [word for word in literals if "*" in word or "?" in word]
             for inventory in (dataset.active, dataset.candidates, dataset.mentions, dataset.labels):
                 for name in list(inventory):
-                    if not any(fnmatchcase(name, pattern) for pattern in event.keep_columns):
+                    if name not in literals and not any(fnmatchcase(name, p) for p in patterns):
                         del inventory[name]
         for position in event.mentions:
             mention = UnresolvedMention(
@@ -767,6 +789,7 @@ def _build_lineage(
             _apply_event(state, project, event_id, dataset, include_labels)
             if event.label_name and target in dataset.labels:
                 if any(a.variable == target and a.kind == "labelled" for a in event.attributions):
+                    dataset.target_label_event = event_id
                     state.target_labels[event_id] = dataset.labels[target]
             binding = dataset.active.get(target)
             if binding and binding.event_id == event_id:
@@ -806,10 +829,8 @@ def _define_labels(
             continue
         updated = label.model_copy(update={"definitions": definitions})
         dataset.labels[variable] = updated
-        if variable == target and state.target_labels:
-            latest = next(reversed(state.target_labels))
-            if state.target_labels[latest] == label:
-                state.target_labels[latest] = updated
+        if variable == target and dataset.target_label_event is not None:
+            state.target_labels[dataset.target_label_event] = updated
 
 
 def _input_link(
@@ -881,6 +902,7 @@ def _apply_event(
     # Each pair reads the names as they stood before this statement, even in a swap.
     prior_bindings = {key: dataset.active.get(key) for key in event.input_roles}
     for old in event.renamed_from.values():
+        dataset.removed.add(old)
         dataset.active.pop(old, None)
         dataset.candidates.pop(old, None)
         dataset.mentions.pop(old, None)
@@ -916,7 +938,7 @@ def _apply_event(
             and not any(link.input.variable == name for link in inputs)
         ):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
-        if event.conditional_creation and (dataset.opened or dataset.origins(name)):
+        if event.conditional_creation and dataset.might_have_column(name):
             inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
         if kind != "labelled":
@@ -946,6 +968,7 @@ def _apply_event(
         elif kind == "labelled" and previous:
             dataset.active[name] = ValueBinding(previous.context, previous.event_id, event_id)
         elif kind == "dropped":
+            dataset.removed.add(name)
             dataset.mentions.pop(name, None)
             dataset.active.pop(name, None)
 
