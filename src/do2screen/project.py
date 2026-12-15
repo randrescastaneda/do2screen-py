@@ -718,7 +718,7 @@ def _build_lineage(
         if action is None and event.unresolved and event.unresolved.reason in (
             "unknown_command", "macro_or_loop", "unresolved_include", "unterminated_structure",
             "unsupported_effect", "unsupported_syntax",
-        ):
+        ) and not event.range_columns:
             # Unmodeled code can overwrite a file outside the visible execution stream.
             action = "invalidate_saved_paths"
         if action:
@@ -784,6 +784,13 @@ def _build_lineage(
             state.datasets[scope] = dataset
         if event.row_kind:
             dataset.row_ids.append(event_id)
+        if event.range_columns and "_all" not in event.range_columns:
+            # Without column order we cannot prove that other variables survived.
+            # Keep their sources as possibilities, including for captured creations.
+            for name in list(dataset.active):
+                if not any(fnmatchcase(name, pattern) for pattern in event.range_columns):
+                    dataset.candidates[name] = dataset.origins(name)
+                    del dataset.active[name]
         if event.keep_columns and "_all" not in event.keep_columns:
             for item in dataset.external:
                 item.retained.append(event.keep_columns)

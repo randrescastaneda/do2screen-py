@@ -49,6 +49,7 @@ class ParsedEvent:
     mentions: tuple[grammar.Mention, ...] = ()
     loop_body: LineRange | None = None
     keep_columns: tuple[str, ...] = ()
+    range_columns: tuple[str, ...] = ()
     label_name: str | None = None
     label_definition: LabelDefinition | None = None
     label_drops: tuple[str, ...] = ()
@@ -592,6 +593,17 @@ class Parser:
 
         renamed_from = grammar.rename_pairs(rest) if effect == "renames" else {}
         columns = grammar.keep_columns(rest) if role == "keep_listed" else ()
+        ranges = grammar.range_columns(rest) if role == "keep_listed" and not columns else ()
+        if ranges:
+            # The listed names are retained. We cannot infer which other columns
+            # survive, so leave the selection unresolved without pruning bindings.
+            self._record_unresolved(
+                parsed, statement, "unsupported_syntax",
+                {"command": canonical, "reason": "unknown_column_order"},
+                range_columns=ranges,
+                mentions_variables=False,
+            )
+            return
         if columns:
             if captured and "_all" not in columns:
                 # A missing column or unmatched pattern can cancel the whole selection.
@@ -890,6 +902,7 @@ class Parser:
         label_name: str | None = None,
         label_drops: tuple[str, ...] = (),
         keep_columns: tuple[str, ...] = (),
+        range_columns: tuple[str, ...] = (),
         row_kind: str | None = None,
         dataset_file: grammar.DatasetFile | None = None,
     ) -> None:
@@ -917,6 +930,7 @@ class Parser:
                 dataset_action=dataset_action,
                 dataset_file=dataset_file,
                 keep_columns=keep_columns,
+                range_columns=range_columns,
                 row_kind=row_kind,
                 label_name=label_name,
                 label_drops=label_drops,

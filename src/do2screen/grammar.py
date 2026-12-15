@@ -346,6 +346,29 @@ def keep_columns(code: str) -> tuple[str, ...]:
     return tuple(words)
 
 
+def range_columns(code: str) -> tuple[str, ...]:
+    """Return guaranteed names and patterns in a list containing column ranges.
+
+    Both endpoints survive, but the intervening names depend on dataset order.
+    """
+    if "-" not in code:
+        return ()
+    known = []
+    for word in re.sub(r"\s*-\s*", "-", code).split():
+        if "-" not in word:
+            if not keep_columns(word):
+                return ()
+            known.append(word)
+            continue
+        ends = word.split("-")
+        if len(ends) != 2 or any(
+            not name.isidentifier() or name in ("if", "in", "_all") for name in ends
+        ):
+            return ()
+        known.extend(ends)
+    return tuple(known)
+
+
 def _top_level_comma(tokens: list[Token]) -> int:
     """Return the first top-level comma, or ``len(tokens)``.
 
