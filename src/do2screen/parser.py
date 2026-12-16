@@ -547,6 +547,13 @@ class Parser:
             shape = grammar.Shape(
                 "restructure", targets=["_merge"], sources=list(file_ref.legacy_keys)
             )
+        elif role in grammar.STATISTIC_ROLES or role in grammar.OUTPUT_ROLES:
+            # The scanner masks strings. A quoted argument must not disappear
+            # and leave an apparently valid list of unquoted inputs.
+            if '"' in statement.uncommented:
+                shape = grammar.Shape("unsupported")
+            else:
+                shape = grammar.statistic_shape(rest, role)
         elif role == "sort_rows" and '"' in statement.uncommented:
             shape = grammar.Shape("unsupported")
         elif role in grammar.READ_ROLES:

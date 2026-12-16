@@ -499,9 +499,127 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
     )
 
 
-READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
-              "note_target", "display_format", "read_summary", "read_table", "order_columns",
-              "sort_rows"}
+STATISTIC_ROLES = {"read_grouped_statistic", "read_threshold_statistic"}
+OUTPUT_ROLES = {"imputation_output", "quantile_output"}
+
+
+def _plain_name(word: str) -> bool:
+    return bool(_IDENT_RE.fullmatch(word) and len(word) <= 32
+                and word not in _SYSTEM_NAMES and word not in ("if", "in"))
+
+
+def statistic_shape(code: str, role: str) -> Shape:
+    """Read simple statistical instructions with literal inputs and option arguments.
+
+    A weight assignment is separate from the formula. Reject expressions, multiple
+    weights and unknown options rather than losing a possible input or output.
+    """
+    words = [t.text for t in tokenize(code)]
+    if any(is_macro(w) for w in words):
+        return Shape("macro", has_macro=True)
+    unknown = Shape("unsupported")
+    comma = words.index(",") if "," in words else len(words)
+    body, options = words[:comma], words[comma + 1:]
+    if comma < len(words) and not options:
+        return unknown
+    weight = []
+    if len(body) >= 5 and body[-5] == "[" and body[-3] == "=" and body[-1] == "]":
+        allowed = ("aw", "fw", "aweight", "fweight")
+        if role == "quantile_output":
+            allowed += ("pw", "pweight")
+        elif role in STATISTIC_ROLES:
+            allowed += ("w", "pw", "pweight")
+        if body[-4] not in allowed:
+            return unknown
+        if not _plain_name(body[-2]):
+            return unknown
+        weight = [body[-2]]
+        body = body[:-5]
+    conditions = []
+    if "if" in body:
+        index = body.index("if")
+        condition, body = body[index + 1:], body[:index]
+        if (len(condition) != 3 or not _plain_name(condition[0])
+                or condition[1] not in ("==", "!=", "<", ">", "<=", ">=")
+                or not is_numeric(condition[2])):
+            return unknown
+        conditions = [condition[0]]
+    # Only single-argument options are supported. Never take just the first
+    # one when another option could supply a second output or a grouping key.
+    args = {}
+    for i in range(0, len(options), 4):
+        chunk = options[i:i + 4]
+        if len(chunk) != 4 or chunk[1] != "(" or chunk[3] != ")" or chunk[0] in args:
+            return unknown
+        args[chunk[0]] = chunk[2]
+    if role in OUTPUT_ROLES:
+        return _statistic_output(role, body, args, weight, conditions)
+    if role not in STATISTIC_ROLES or len(body) != 1 or not _plain_name(body[0]):
+        return unknown
+    groups = []
+    if "by" in args:
+        group = args.pop("by")
+        if not _plain_name(group):
+            return unknown
+        groups.append(group)
+    sources = body + weight
+    if role == "read_threshold_statistic":
+        threshold = args.pop("p", "")
+        if _plain_name(threshold):
+            sources.append(threshold)
+        elif not is_numeric(threshold):
+            return unknown
+    if args:
+        return unknown
+    return Shape("read", sources=sources, qualifier_sources=conditions, group_sources=groups)
+
+
+def _statistic_output(
+    role: str, body: list[str], args: dict[str, str], weight: list[str], conditions: list[str]
+) -> Shape:
+    """Separate output options from quantile assignments with cutpoint inputs."""
+    unknown = Shape("unsupported")
+    if role == "imputation_output":
+        if not 2 <= len(body) <= 31 or not all(map(_plain_name, body)):
+            return unknown
+        outputs = {}
+        for option, name in args.items():
+            if "generate".startswith(option):
+                key = "value"
+            elif "varp".startswith(option):
+                key = "variance"
+            else:
+                return unknown
+            if key in outputs or not _plain_name(name) or name in body + weight + conditions:
+                return unknown
+            outputs[key] = name
+        if "value" not in outputs or len(set(outputs.values())) != len(outputs):
+            return unknown
+        return Shape("assignment", targets=list(outputs.values()), sources=body + weight,
+                     qualifier_sources=conditions, restricted=bool(conditions))
+    if role == "quantile_output":
+        if (len(body) != 3 or body[1] != "=" or not _plain_name(body[0])
+                or not _plain_name(body[2]) or len(args) > 1):
+            return unknown
+        sources = [body[2]] + weight
+        for option, value in args.items():
+            if "cutpoints".startswith(option) and _plain_name(value):
+                sources.append(value)
+            elif not ("nquantiles".startswith(option) and re.fullmatch(r"[0-9]{1,10}", value)
+                      and int(value) >= 2):
+                return unknown
+        if body[0] in sources + conditions:
+            return unknown
+        return Shape("assignment", targets=[body[0]], sources=sources,
+                     qualifier_sources=conditions, restricted=bool(conditions))
+    return unknown
+
+
+READ_ROLES = STATISTIC_ROLES | {
+    "read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
+    "note_target", "display_format", "read_summary", "read_table", "order_columns",
+    "sort_rows",
+}
 
 
 def read_shape(code: str, role: str) -> Shape:
