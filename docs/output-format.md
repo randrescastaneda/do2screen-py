@@ -292,6 +292,16 @@ To distinguish the outcomes, check which columns were present immediately
 before the attempted creation. A column containing only missing values
 could already have been present.
 
+Row and column selection have different effects. For example, after
+`merge 1:1 id using second.dta, keep(master)`, a column unique to the
+second file may still exist, with missing values in every retained row.
+It can prevent a later `capture generate` from creating a replacement.
+`column_only_boundaries` lists these possible sources of column names.
+They supply no observed values from the excluded rows. The same applies
+to columns unique to the first file with `keep(using)`. A literal
+`append using second.dta, keep(x y)` restricts the incoming columns to
+`x` and `y`. These checks do not resolve wildcards or dynamic column lists.
+
 `unresolved_mentions` identifies earlier unresolved code that explicitly names
 the input and may affect its value. An absence of such mentions does not rule
 out code with dynamically constructed names.

@@ -145,6 +145,7 @@ class ExternalColumns:
     event_id: int
     allowed: frozenset[str] | None = None
     admits_new_rows: bool = True
+    column_only: bool = False
     removed: set[str] = field(default_factory=set)
     retained: list[tuple[str, ...]] = field(default_factory=list)
 
@@ -173,7 +174,17 @@ class DataState:
     labels: dict[str, ValueLabel] = field(default_factory=dict)
 
     def external_source(self, name: str) -> LineRange | None:
-        return next((item.boundary for item in self.external if item.permits(name)), None)
+        return next((
+            item.boundary for item in self.external if not item.column_only and item.permits(name)
+        ), None)
+
+    def column_only_sources(self, name: str) -> list[LineRange]:
+        """Excluded rows can still leave an empty column in the result."""
+        sources = []
+        for item in self.external:
+            if item.column_only and item.permits(name) and item.boundary not in sources:
+                sources.append(item.boundary)
+        return sources
 
     def origins(self, name: str) -> tuple[int, ...]:
         binding = self.active.get(name)
@@ -748,11 +759,26 @@ def _build_lineage(
                         labels=dataset.labels.copy(),
                     )
             elif action in ("merge_data", "append_data"):
+                if event.unresolved and event.unresolved.reason == "macro_or_loop":
+                    files.clear()
                 if file_ref is not None and not file_ref.includes_master_values:
-                    dataset = DataState(boundary=event.range)
-                if file_ref and (file_ref.includes_matches or file_ref.includes_using_only):
+                    # keep(using) discards master rows, but master-only
+                    # variables remain present with missing values.
+                    known = frozenset((*dataset.active, *dataset.candidates))
+                    retained = [
+                        replace(item, boundary=event.range, event_id=event_id, column_only=True)
+                        for item in dataset.external if not item.column_only
+                    ]
+                    retained.extend(item for item in dataset.external if item.column_only)
+                    if known:
+                        retained.append(ExternalColumns(
+                            event.range, event_id, known, column_only=True
+                        ))
+                    dataset = DataState(boundary=event.range, external=retained)
+                if file_ref:
                     dataset.external.append(ExternalColumns(
-                        event.range, event_id, file_ref.keepusing, file_ref.includes_using_only
+                        event.range, event_id, file_ref.keepusing, file_ref.includes_using_only,
+                        column_only=not (file_ref.includes_matches or file_ref.includes_using_only),
                     ))
                 incoming_file = files.get(path)
                 origins = incoming_file.candidates if incoming_file else {}
@@ -788,7 +814,9 @@ def _build_lineage(
                 if dataset.target_label_event is not None:
                     state.target_labels[dataset.target_label_event] = dataset.labels[target]
             state.datasets[scope] = dataset
-        if any(m.reference_role == "merge_key" for m in event.mentions):
+        if not event.dataset_action and any(
+            m.reference_role == "merge_key" for m in event.mentions
+        ):
             # A simple merge with a dynamic path can bring in columns. Keep
             # the unresolved statement and never infer which file it opened.
             dataset.external.append(ExternalColumns(event.range, event_id))
@@ -893,12 +921,13 @@ def _input_link(
 ) -> InputLink:
     binding = dataset.active.get(name)
     definition = project.execution_events[binding.event_id] if binding else None
-    boundary = dataset.external_source(name) or dataset.boundary
+    empty_columns = dataset.column_only_sources(name) if not binding else []
+    boundary = dataset.external_source(name) or (None if empty_columns else dataset.boundary)
     # A located definition can still share a column with later incoming rows.
     # A matched-only merge leaves a known master column alone.
     boundaries = [
         item.boundary for item in dataset.external
-        if item.permits(name) and (
+        if not item.column_only and item.permits(name) and (
             binding is None or (item.event_id > binding.event_id and item.admits_new_rows)
         )
     ]
@@ -926,6 +955,7 @@ def _input_link(
             unresolved_mentions=dataset.mentions.get(name, []),
             dataset_boundary=boundary if definition is None else None,
             candidate_boundaries=boundaries if binding or len(boundaries) > 1 else [],
+            column_only_boundaries=empty_columns,
         ),
         binding.event_id if binding else None,
         binding.label_event if binding else None,
@@ -951,6 +981,7 @@ def _apply_event(
             not dataset.origins(name)
             and name in state.known_variables
             and not dataset.external_source(name)
+            and not dataset.column_only_sources(name)
         )
         unordered = unbound and bool(state.cross_root_candidates.get((occurrence.root_order, name)))
         if unordered:
@@ -1017,7 +1048,8 @@ def _apply_event(
                 ]
                 previous.context.lifecycle_ranges.append(target.range)
                 continue
-            if dataset.origins(name) or dataset.external_source(name):
+            if (dataset.origins(name) or dataset.external_source(name)
+                    or dataset.column_only_sources(name)):
                 inputs.append(_input_link(project, dataset, name, "previous_value"))
         state.links[event_id, name] = inputs
         if kind != "labelled":
@@ -1352,7 +1384,11 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
         mentions = []
         origins = []
         boundaries = []
+        column_only = []
         for alternative in alternatives:
+            for location in alternative.column_only_boundaries:
+                if location not in column_only:
+                    column_only.append(location)
             for boundary in [alternative.dataset_boundary, *alternative.candidate_boundaries]:
                 if boundary is not None and boundary not in boundaries:
                     boundaries.append(boundary)
@@ -1368,6 +1404,7 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
             or item.candidate_definitions != first.candidate_definitions
             or item.dataset_boundary != first.dataset_boundary
             or item.candidate_boundaries != first.candidate_boundaries
+            or item.column_only_boundaries != first.column_only_boundaries
             for item in alternatives
         ):
             merged.append(
@@ -1377,6 +1414,7 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
                     status="unordered",
                     candidate_definitions=origins,
                     candidate_boundaries=boundaries,
+                    column_only_boundaries=column_only,
                     unresolved_mentions=mentions,
                 )
             )

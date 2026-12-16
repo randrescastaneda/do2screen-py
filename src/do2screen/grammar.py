@@ -845,13 +845,14 @@ def unresolved_merge_keys(raw: str, token: str) -> tuple[str, ...]:
 
 
 def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
-    """Match a complete literal file reference, without expanding data-dependent syntax."""
+    """Identify file and selection evidence without expanding a macro path."""
     path = r'(?:"(?P<quoted>[^"\x24\x60\x27]+)"|(?P<bare>[A-Za-z0-9_./:\\-]+))'
     if role == "merge":
         before = r"(?:1|m):(?:1|m)\s+(?P<keys>(?:[A-Za-z_]\w*\s+)+)using\s+"
         options = r"(?:\s*,\s*(?P<options>.*?))?"
     elif role == "append_data":
-        before, options = r"using\s+", ""
+        before = r"using\s+"
+        options = r"(?:\s*,\s*keep\((?P<columns>[^()]*)\))?"
     elif role == "replace_data":
         before, options = r"(?:using\s+)?", r"(?:\s*,\s*clear)?"
     elif role == "save_data":
@@ -860,10 +861,14 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
         return None
     pattern = rf"\s*{re.escape(token)}\s+{before}{path}{options}\s*(?://.*)?"
     match = re.fullmatch(pattern, raw)
-    if not match and role == "append_data" and _dynamic_input(raw, token, keyed=False):
-        return DatasetFile(None)
-    if not match and role == "merge" and unresolved_merge_keys(raw, token):
-        return DatasetFile(None)
+    if not match and role in ("merge", "append_data"):
+        # Match only one path. Quoted commas can belong to the filename.
+        dynamic = r"""(?P<ref>"[^"]+"|`[A-Za-z_]\w*')"""
+        match = re.fullmatch(rf"\s*{re.escape(token)}\s+{before}{dynamic}{options}\s*", raw)
+        if match and not _dynamic_input(raw[:match.end("ref")], token, keyed=role == "merge"):
+            return None
+        if not match and role == "merge" and unresolved_merge_keys(raw, token):
+            return DatasetFile(None)
     if not match and role == "merge":
         # Stata 10 accepts keys without a cardinality. Its options have
         # different meanings, so accept only a single file and no options.
@@ -878,9 +883,14 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
             return DatasetFile(match["quoted"] or match["bare"], legacy_keys=tuple(keys))
     if not match:
         return None
-    filename = match["quoted"] or match["bare"]
+    filename = match.groupdict().get("quoted") or match.groupdict().get("bare")
     if role == "merge":
         return _merge_file(filename, match["options"] or "", match["keys"].split())
+    if role == "append_data" and match["columns"] is not None:
+        columns = match["columns"].split()
+        if not columns or not all(_plain_name(word) and word != "_all" for word in columns):
+            return None
+        return DatasetFile(filename, keepusing=frozenset(columns))
     return DatasetFile(filename)
 
 

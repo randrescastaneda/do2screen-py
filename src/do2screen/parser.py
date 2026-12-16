@@ -644,6 +644,7 @@ class Parser:
         else:
             shape = grammar.analyze(rest)
         row_kind = None
+        dynamic_merge = role == "merge" and file_ref is not None and file_ref.path is None
         if role == "merge" and shape.kind == "restructure":
             file_ref = file_ref or grammar.merge_options(rest, shape.sources)
             if file_ref and file_ref.kept_rows:
@@ -655,6 +656,8 @@ class Parser:
                 "macro_or_loop",
                 {"enclosing_block": "none"},
                 row_kind=row_kind,
+                dataset_action="merge_data" if dynamic_merge and not captured else None,
+                dataset_file=file_ref if dynamic_merge and not captured else None,
             )
             return
         renamed_from = {}
@@ -1014,7 +1017,7 @@ class Parser:
             statement=_statement_text(line_range),
         )
         mentions = ()
-        if (mentions_variables and not dataset_action
+        if (mentions_variables and (not dataset_action or dataset_action == "merge_data")
                 and reason != "unresolved_include" and "include" not in context):
             mentions = self._mentions(statement.code, statement.uncommented)
         parsed.unresolved.append(block)

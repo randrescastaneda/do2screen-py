@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A merge can keep an empty column even when it discards its rows. The optional `StatementInput.column_only_boundaries` records this possibility separately from value sources. Appends respect literal `keep()` column lists.
+
 - Input reports show possible saved definitions and explain both outcomes of conditional creation.
 - The optional `StatementInput.candidate_boundaries` lists file operations that could contribute values to the same column. Simple merges and appends with dynamic paths can bring back a dropped column without claiming an exact file match.
 

@@ -227,6 +227,7 @@ class StatementInput(BaseModel):
     candidate_definitions: list[LineRange] = Field(default_factory=list)
     dataset_boundary: LineRange | None = None
     candidate_boundaries: list[LineRange] = Field(default_factory=list)
+    column_only_boundaries: list[LineRange] = Field(default_factory=list)
     status: Literal["located", "external", "unbound", "unordered"]
     unresolved_mentions: list[UnresolvedMention] = Field(default_factory=list)
 

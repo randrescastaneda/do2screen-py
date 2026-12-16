@@ -116,3 +116,82 @@ def test_repeated_include_shows_loads_from_every_root(tmp_path):
     assert [r.source for r in link.candidate_boundaries] == [
         str((tmp_path / f"{name}.do").resolve()) for name in ("a", "b")
     ]
+
+
+@pytest.mark.parametrize("path", ["other.dta", "`other'", '"$root/other.dta"'])
+@pytest.mark.parametrize("keep", ["x", "y"])
+def test_append_selection_controls_possible_previous_value(tmp_path, path, keep):
+    result = _trace(
+        tmp_path, f"use base.dta\ndrop x\nappend using {path}, keep({keep})\ncap gen x=7", "x"
+    )
+    if keep == "x":
+        link = _input(result)
+        assert link.dataset_boundary.start_line == 3
+        assert not link.column_only_boundaries
+    else:
+        assert result.provenance_chunk.statements[-1].inputs == []
+
+
+@pytest.mark.parametrize("path", ["other.dta", "`other'", '"$root/other.dta"'])
+@pytest.mark.parametrize("keep", ["master", "using", "match"])
+def test_possible_empty_column_is_separate_from_possible_values(tmp_path, path, keep):
+    start = "use base.dta\ndrop x\n"
+    join = f"merge 1:1 id using {path}, keep({keep}) keepusing(x)"
+    result = _trace(tmp_path, start + join + "\ncap gen x = 77", "x")
+    link = _input(result)
+    assert link.status == "external" and not link.candidate_definitions
+    if keep == "master":
+        assert link.dataset_boundary is None
+        assert [b.start_line for b in link.column_only_boundaries] == [3]
+        assert "present with only missing values" in render_markdown(result)
+    else:
+        assert link.dataset_boundary.start_line == 3
+        assert not link.column_only_boundaries
+
+
+def test_keep_using_retains_master_column_without_master_values(tmp_path):
+    result = _trace(tmp_path, """gen x = 1
+merge 1:1 id using other.dta, keep(using) keepusing(y)
+cap gen x = 77
+""", "x")
+    link = _input(result)
+    assert not link.candidate_definitions and link.definition is None
+    assert not link.dataset_boundary and not link.candidate_boundaries
+    assert [r.start_line for r in link.column_only_boundaries] == [2]
+
+
+def test_reading_a_retained_empty_column_is_not_an_unbound_input(tmp_path):
+    result = _trace(tmp_path, """gen x = 1
+merge 1:1 id using other.dta, keep(using) keepusing(y)
+gen out = x
+""")
+    link = _input(result)
+    assert link.status == "external" and link.definition is None
+    assert [r.start_line for r in link.column_only_boundaries] == [2]
+
+
+@pytest.mark.parametrize("after", ["drop x", "keep id", "clear", "restore"])
+def test_empty_columns_respect_later_removal(tmp_path, after):
+    result = _trace(tmp_path, f"""use base.dta
+drop x
+preserve
+merge 1:1 id using other.dta, keep(master)
+{after}
+cap gen x = 77
+""", "x")
+    assert result.provenance_chunk.statements[-1].inputs == []
+
+
+def test_append_selection_never_links_unselected_saved_columns(tmp_path):
+    code = """gen x = first
+gen y = second
+save part.dta
+use base.dta, clear
+append using part.dta, keep(y)
+gen out = x + y
+"""
+    result = _trace(tmp_path, code)
+    x, y = result.provenance_chunk.statements[-1].inputs
+    assert not x.candidate_definitions and not x.candidate_boundaries
+    assert [r.start_line for r in y.candidate_definitions] == [2]
+    assert [r.start_line for r in y.candidate_boundaries] == [4, 5]

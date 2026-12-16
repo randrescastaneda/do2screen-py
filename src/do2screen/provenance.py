@@ -191,6 +191,12 @@ def _input_description(evidence: StatementInput) -> str:
         source += ". Possible earlier definitions appear at " + ", ".join(
             _location(item) for item in evidence.candidate_definitions
         )
+    if evidence.column_only_boundaries:
+        places = ", ".join(_location(item) for item in evidence.column_only_boundaries)
+        source += (
+            f". The row selection at {places} may leave {name} present with only "
+            "missing values. An empty column can prevent a later creation"
+        )
     warning = ""
     if evidence.unresolved_mentions:
         uncertain = [m for m in evidence.unresolved_mentions if m.possible_effect != "read_only"]
