@@ -71,9 +71,13 @@ def test_ambiguous_forms_are_not_partial_matches(role, text):
     assert grammar.statistic_shape(text, role).kind in ("unsupported", "macro")
 
 
-def test_collection_with_dynamic_settings_cannot_confirm_input(tmp_path):
+@pytest.mark.parametrize("options", [
+    "country(`place') year(`period') clear", "coun(AAA) y(2011) clear",
+    "country(AAA) ye(2011) clear noppp", "country(AAA) yea(2011) noppp clear",
+])
+def test_collection_load_cannot_confirm_input(tmp_path, options):
     path = tmp_path / "load.do"
-    path.write_text("gen x = old\ndatalib, country(`place') year(`period') clear\ngen y = x")
+    path.write_text(f"gen x = old\ndatalib, {options}\ngen y = x")
     result = trace_files([path], "y")
     if result.unresolved_blocks[0].reason == "unknown_command":
         return

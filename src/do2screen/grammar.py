@@ -526,9 +526,9 @@ def collection_replaces_data(code: str) -> bool:
                 flags.add(word)
     # Information, repository, append and merge operations are distinct.
     # Only the explicit clear form establishes a new external dataset here.
-    return (not depth and flags == {"clear"}
-            and bool(arguments & {"country", "coun", "count", "countr"})
-            and bool(arguments & {"year", "years"})
+    return (not depth and flags - {"noppp"} == {"clear"}
+            and any("country".startswith(a) for a in arguments if len(a) >= 4)
+            and any("years".startswith(a) for a in arguments)
             and not any("repository".startswith(a) for a in arguments if len(a) >= 4))
 
 
