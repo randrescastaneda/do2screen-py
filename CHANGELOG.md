@@ -1,22 +1,17 @@
 # Changes in do2screen-py
 
-## Unreleased
+## 1.2.0 (2026-12-16)
 
-- Repeated changes through short names remain visible. Renamed columns lose their old spelling. A captured rename retains its possible source and any previous value at the destination. Captured multi-column renames and drops remain unresolved.
-- File combinations now account for shortened column selections and `_all`. The columns used to match rows retain their values when only one side survives.
-
-- Calculation reports retain abbreviated variable spellings and flag competing names. A unique name can be linked when the column names are known and the registry identifies the abbreviation setting (#19).
-
-- A merge can keep an empty column even when it discards its rows. The optional `StatementInput.column_only_boundaries` records this possibility separately from value sources. Appends respect literal `keep()` column lists.
-
-- Input reports show possible saved definitions and explain both outcomes of conditional creation.
-- The optional `StatementInput.candidate_boundaries` lists file operations that could contribute values to the same column. Simple merges and appends with dynamic paths can bring back a dropped column without claiming an exact file match.
-
+- Shortened variable names link to a unique match when the columns and settings are known. Reports preserve the spelling in the script and flag uncertain matches, including repeated changes through a short name (#19).
+- A captured rename retains its possible source and any previous value at the destination. Captured multi-column renames and drops remain unresolved.
+- Merges and appends distinguish possible value sources from columns retained with missing values. Reports include saved definitions, shortened column selections and alternatives when a filename depends on a macro.
+- Tracing recognizes explicit rename pairs, statistical outputs, grouping and weight inputs, and simple loops over named lists. Sorting and label listings no longer imply changes to values. Ambiguous column ranges retain possible earlier definitions.
 - Conditional creation preserves possible earlier values and their source files (#12).
 - Unresolved mentions identify name positions and simple loops over literal local lists. Column selections retain known names matching wildcards (#14, #13).
 - Variable reports list row filters separately from calculation inputs (#15).
 - Label tracking links named value sets to their definitions, edits and literal code text (#17).
 - Preceding block comments retain their full line range (#16).
+- The new report fields are optional. Existing saved results remain readable. The tested command dictionary is available through the [installation guide](https://randrescastaneda.github.io/do2screen-py/installation/). Version 0.6.0 remains supported with fewer recognized roles.
 
 ## 1.1.0 (2026-12-11)
 
