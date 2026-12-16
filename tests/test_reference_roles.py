@@ -83,3 +83,30 @@ def test_names_between_statistics_are_not_function_calls(tmp_path):
     assert not _trace(tmp_path, source, "mean").provenance_chunk.target_unresolved_mentions
     option, = _trace(tmp_path, source, "id").provenance_chunk.target_unresolved_mentions
     assert option.option_name == "by" and option.possible_effect is None
+
+
+def test_indirect_list_use_prevents_reference_only_conclusion(tmp_path):
+    source = 'local other "cols"\n' + _CHECK + """foreach item of local `other' {
+        replace `item' = .
+    }"""
+    first = _trace(tmp_path, source).provenance_chunk.target_unresolved_mentions[0]
+    assert first.reference_role is None
+
+
+def test_quoted_lookup_of_local_is_not_a_checked_list(tmp_path):
+    source = _CHECK + 'mata: st_local("cols")'
+    first = _trace(tmp_path, source).provenance_chunk.target_unresolved_mentions[0]
+    assert first.reference_role is None
+
+
+def test_apostrophe_in_filename_does_not_imply_expansion(tmp_path):
+    report = _trace(tmp_path, """merge x using "Bill's file.dta" """)
+    assert all(m.reference_role is None
+               for m in report.provenance_chunk.target_unresolved_mentions)
+
+
+@pytest.mark.parametrize("suffix", ["", ", by(id) cw"])
+def test_multiple_statistics_with_other_options(tmp_path, suffix):
+    report = _trace(tmp_path, "collapse (mean)x (sum)y" + suffix)
+    mention, = report.provenance_chunk.target_unresolved_mentions
+    assert mention.possible_effect == "modified"

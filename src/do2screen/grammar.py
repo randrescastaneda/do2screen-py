@@ -358,9 +358,7 @@ def statistic_list_mentions(code: str) -> tuple[Mention, ...]:
     In '(mean)x (sum)y', x is a column, not a call to x(sum). Never
     expand a wildcard into a guessed list of output columns.
     """
-    body, _, options = code.partition(",")
-    if not re.fullmatch(r"\s*by\s*\([\w\s]+\)\s*", options):
-        return ()
+    body = code.partition(",")[0]
     groups = re.split(r"\([A-Za-z_]\w*\)", body)
     if len(groups) < 3 or groups[0].strip():
         return ()
@@ -826,7 +824,8 @@ def unresolved_merge_keys(raw: str, token: str) -> tuple[str, ...]:
     """Recognize literal keys before one dynamic filename, without resolving the file."""
     before = rf"\s*{re.escape(token)}\s+((?:[A-Za-z_]\w*\s+)+)using\s+"
     match = re.fullmatch(before + r"""("[^"]+"|`[A-Za-z_]\w*')\s*""", raw)
-    if not match or not is_macro(match[2]):
+    macro = r"`[A-Za-z_]\w*'|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"
+    if not match or not re.search(macro, match[2]):
         return ()
     keys = literal_list(match[1])
     if len(set(keys)) != len(keys) or any(

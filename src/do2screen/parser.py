@@ -315,7 +315,10 @@ class Parser:
             command = self.registry.canonical_command(token) if token else None
             if command and self._call_is_include(command):
                 return False
-            if "``" in text or "`=" in text:
+            # A loop may read a list indirectly by name. A quoted name may
+            # also be passed to a program that obtains a local by name.
+            if (any(marker in text for marker in ("``", "`=", f'"{name}"'))
+                    or re.search(r"\bof\s+\S+\s+[`$]", text)):
                 return False
             if ref not in text and not word.search(use.code):
                 continue
