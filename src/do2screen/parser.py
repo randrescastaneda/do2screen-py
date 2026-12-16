@@ -1044,7 +1044,9 @@ class Parser:
             statement=_statement_text(line_range),
         )
         mentions = ()
-        if (mentions_variables and (not dataset_action or dataset_action == "merge_data")
+        # A modeled import list limits the file evidence. It is not a second
+        # unknown calculation. Retain literal keys in unresolved macro syntax.
+        if (mentions_variables and (not dataset_action or reason == "macro_or_loop")
                 and reason != "unresolved_include" and "include" not in context):
             mentions = self._mentions(statement.code, statement.uncommented)
         parsed.unresolved.append(block)

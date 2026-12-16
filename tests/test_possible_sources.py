@@ -195,3 +195,16 @@ gen out = x + y
     assert not x.candidate_definitions and not x.candidate_boundaries
     assert [r.start_line for r in y.candidate_definitions] == [2]
     assert [r.start_line for r in y.candidate_boundaries] == [4, 5]
+
+
+def test_modeled_import_selection_is_not_an_unknown_change(tmp_path):
+    source = """use base.dta
+merge 1:1 id using "$root/part.dta", keepusing(x) nogen
+gen out = x
+"""
+    result = _trace(tmp_path, source, "x")
+    assert not result.provenance_chunk.target_unresolved_mentions
+    assert any(b.range.start_line == 2 for b in result.unresolved_blocks)
+    link = _input(_trace(tmp_path, source))
+    assert [b.start_line for b in link.candidate_boundaries] == [1, 2]
+    assert not link.unresolved_mentions
