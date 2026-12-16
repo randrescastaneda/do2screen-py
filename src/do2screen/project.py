@@ -161,6 +161,8 @@ class ExternalColumns:
 @dataclass
 class DataState:
     active: dict[str, ValueBinding] = field(default_factory=dict)
+    columns_known: bool = False
+    previously_read: set[str] = field(default_factory=set)
     boundary: LineRange | None = None
     external: list[ExternalColumns] = field(default_factory=list)
     target_label_event: int | None = None
@@ -195,6 +197,8 @@ class DataState:
     def snapshot(self) -> DataState:
         return DataState(
             active=self.active.copy(),
+            previously_read=self.previously_read.copy(),
+            columns_known=self.columns_known,
             boundary=self.boundary,
             external=[
                 replace(item, removed=item.removed.copy(), retained=item.retained.copy())
@@ -220,6 +224,8 @@ class InputLink:
 
 @dataclass
 class _LineageState:
+    resolved_events: dict[int, ParsedEvent] = field(default_factory=dict)
+    name_diagnostics: list[ProjectDiagnostic] = field(default_factory=list)
     target_labels: dict[int, ValueLabel] = field(default_factory=dict)
     row_ids: set[int] = field(default_factory=set)
     nodes: list[DefinitionNode] = field(default_factory=list)
@@ -603,7 +609,7 @@ def legacy_derivation(
     graph: ParsedGraph,
     variable: str,
     follow_parents: bool,
-) -> tuple[VariableProvenanceChunk, TraceSettings]:
+) -> tuple[VariableProvenanceChunk, TraceSettings, list[LineRange]]:
     """Use the same time-bound links while preserving single-file include traversal."""
     project = ProjectGraph(root_path=graph.root_path, mode="legacy", ordered=True)
     sources = {_canonical(parsed.path): parsed for parsed in graph.files}
@@ -624,7 +630,11 @@ def legacy_derivation(
     project.diagnostics = [item for parsed in graph.files for item in parsed.diagnostics]
     state = _build_lineage(project, variable, include_labels=graph.include_labels)
     settings = _settings(graph.registry_version, follow_parents, graph.include_labels)
-    return _chunk(project, state, variable, settings), settings
+    ranges = graph.lifecycle.get(variable, [])
+    if any(item.spelled_as and item.kind == "modified"
+           for event in state.resolved_events.values() for item in event.attributions):
+        ranges = state.lifecycle_by_variable.get(variable, [])
+    return _chunk(project, state, variable, settings), settings, ranges
 
 
 def _chunk(
@@ -652,7 +662,7 @@ def _chunk(
         ordering="execution" if project.ordered else "per_source",
         include_labels=settings.include_labels,
         unresolved_blocks=project.unresolved,
-        project_diagnostics=project.diagnostics,
+        project_diagnostics=[*project.diagnostics, *state.name_diagnostics],
         target_mentions=state.target_mentions.get(variable, []),
         row_events=rows,
         value_labels=labels,
@@ -684,7 +694,7 @@ def _build_project_result(
         variable_identities=_identities(state, project),
         settings=settings,
         manifest_path=project.manifest_path,
-        project_diagnostics=list(project.diagnostics),
+        project_diagnostics=list(chunk.project_diagnostics),
         provenance_chunk=chunk,
     )
 
@@ -718,12 +728,15 @@ def _build_lineage(
 
     # Ordered roots share saved files. Unordered roots have independent file histories.
     files_by_scope: dict[int, dict[str, DataState]] = {}
+    abbreviation_modes: dict[int, str] = {}
     readable_roots = {occurrence.root_order for occurrence in project.occurrences}
     last_root = -1
     for event_id, execution in enumerate(project.execution_events):
         event = execution.event
         scope = 0 if project.ordered else execution.occurrence.root_order
         dataset = state.datasets.setdefault(scope, DataState())
+        if event.abbreviation_mode is not None:
+            abbreviation_modes[scope] = event.abbreviation_mode
         root = execution.occurrence.root_order
         if project.ordered and root != last_root:
             if any(i not in readable_roots for i in range(last_root + 1, root)):
@@ -743,6 +756,7 @@ def _build_lineage(
             path = file_ref.path if file_ref else None
             if action == "invalidate_saved_paths":
                 files.clear()
+                dataset.columns_known = False
             elif action == "save_data":
                 if dataset.origins(target):
                     state.row_ids.update(dataset.row_ids)
@@ -759,6 +773,7 @@ def _build_lineage(
                         labels=dataset.labels.copy(),
                     )
             elif action in ("merge_data", "append_data"):
+                dataset.columns_known = False
                 if event.unresolved and event.unresolved.reason == "macro_or_loop":
                     files.clear()
                 if file_ref is not None and not file_ref.includes_master_values:
@@ -804,6 +819,7 @@ def _build_lineage(
                 dataset = saved.pop()
             else:
                 dataset = files[path].snapshot() if path in files else DataState()
+                dataset.columns_known = event.clears_columns
                 dataset.boundary = event.range
                 if action == "open_data":
                     dataset.external.append(ExternalColumns(event.range, event_id))
@@ -820,9 +836,11 @@ def _build_lineage(
             # A simple merge with a dynamic path can bring in columns. Keep
             # the unresolved statement and never infer which file it opened.
             dataset.external.append(ExternalColumns(event.range, event_id))
+            dataset.columns_known = False
         if event.row_kind:
             dataset.row_ids.append(event_id)
         if event.range_columns and "_all" not in event.range_columns:
+            dataset.columns_known = False
             # Without column order we cannot prove that other variables survived.
             # Keep their sources as possibilities, including for captured creations.
             for name in list(dataset.active):
@@ -834,6 +852,10 @@ def _build_lineage(
                 item.retained.append(event.keep_columns)
             literals = set(event.keep_columns)
             patterns = [word for word in literals if "*" in word or "?" in word]
+            dataset.previously_read = {
+                name for name in dataset.previously_read
+                if name in literals or any(fnmatchcase(name, p) for p in patterns)
+            }
             for inventory in (dataset.active, dataset.candidates, dataset.mentions, dataset.labels):
                 for name in list(inventory):
                     if name not in literals and not any(fnmatchcase(name, p) for p in patterns):
@@ -854,7 +876,20 @@ def _build_lineage(
         if include_labels and (event.label_definition or event.label_drops):
             _define_labels(project, state, dataset, execution, target)
         if event.kind == "records" and event.attributions:
-            _apply_event(state, project, event_id, dataset, include_labels)
+            event = _resolve_names(
+                state, dataset, execution, abbreviation_modes.get(scope, "on")
+            )
+            if event is not execution.event:
+                state.resolved_events[event_id] = event
+            _apply_event(state, project, event_id, dataset, include_labels, event)
+            dataset.previously_read.update(
+                item.variable for item in event.attributions if item.kind == "referenced"
+            )
+            for item in event.attributions:
+                if item.kind == "dropped":
+                    dataset.previously_read.discard(item.variable)
+            if event.conditional_creation:
+                dataset.columns_known = False
             attached = event.label_name and any(
                 a.variable == target and a.kind == "labelled" for a in event.attributions
             )
@@ -910,6 +945,64 @@ def _define_labels(
             state.target_labels[dataset.target_label_event] = updated
 
 
+def _resolve_names(
+    state: _LineageState, dataset: DataState, execution: ExecutionEvent, mode: str
+) -> ParsedEvent:
+    """Resolve uses against the names visible *before* an assignment.
+
+    A loaded file can have an unseen exact match. In that case expose
+    candidates, including changes that may apply to a longer name, without
+    promoting any of them to a confirmed definition.
+    """
+    event = execution.event
+    if mode == "off" or event.effect not in ("creates", "modifies") or event.renamed_from:
+        return event
+    candidates: dict[str, list[str]] = {}
+    replacements: dict[str, str] = {}
+    effects = {a.variable for a in event.attributions if a.kind == "modified"}
+    for name in dict.fromkeys(
+        a.variable for a in event.attributions if a.kind in ("modified", "referenced")
+    ):
+        if name in dataset.active or name in dataset.candidates:
+            continue
+        matches = sorted({
+            v for names in (dataset.active, dataset.candidates, dataset.previously_read)
+            for v in names if v != name and v.startswith(name)
+        })
+        if not matches:
+            continue
+        certain = mode == "on" and dataset.columns_known
+        if certain and len(matches) == 1 and matches[0] in dataset.active:
+            replacements[name] = matches[0]
+            continue
+        candidates[name] = matches
+        ambiguous = certain and len(matches) > 1
+        state.name_diagnostics.append(ProjectDiagnostic(
+            code="ambiguous_abbreviation" if ambiguous else "possible_abbreviation",
+            source=event.range.source, variable=name, range=event.range,
+            message=("Several columns match this abbreviation." if ambiguous else
+                     "This spelling could be an exact name or a shortened name."),
+            context={"candidates": " ".join(matches)},
+        ))
+        if name in effects:
+            mention = UnresolvedMention(
+                range=event.range, possible_effect="modified", abbreviated_name=name,
+                abbreviation_candidates=matches,
+                occurrence_sequence=execution.occurrence.sequence,
+            )
+            for longer in matches:
+                dataset.mentions.setdefault(longer, []).append(mention)
+                state.target_mentions.setdefault(longer, []).append(mention)
+    if not candidates and not replacements:
+        return event
+    items = [
+        a.model_copy(update={"variable": replacements[a.variable], "spelled_as": a.variable})
+        if a.kind in ("referenced", "modified") and a.variable in replacements else a
+        for a in event.attributions
+    ]
+    return replace(event, attributions=items, name_candidates=candidates)
+
+
 def _input_link(
     project: ProjectGraph,
     dataset: DataState,
@@ -918,6 +1011,8 @@ def _input_link(
     *,
     unbound: bool = False,
     unordered: bool = False,
+    spelled_as: str | None = None,
+    abbreviation_candidates: list[str] | None = None,
 ) -> InputLink:
     binding = dataset.active.get(name)
     definition = project.execution_events[binding.event_id] if binding else None
@@ -940,13 +1035,20 @@ def _input_link(
         status = "unordered"
     elif unbound and boundary is None:
         status = "unbound"
+    possible = list(dataset.candidates.get(name, ()))
+    for longer in abbreviation_candidates or ():
+        for origin in dataset.origins(longer):
+            if origin not in possible:
+                possible.append(origin)
     return InputLink(
         StatementInput(
             variable=name,
+            spelled_as=spelled_as,
+            abbreviation_candidates=abbreviation_candidates or [],
             role=role,
             definition=definition.event.range if definition else None,
             candidate_definitions=[
-                project.execution_events[i].event.range for i in dataset.candidates.get(name, ())
+                project.execution_events[i].event.range for i in possible
             ],
             definition_occurrence=(
                 definition.occurrence.sequence if definition and project.ordered else None
@@ -969,9 +1071,9 @@ def _apply_event(
     event_id: int,
     dataset: DataState,
     include_labels: bool,
+    event: ParsedEvent,
 ) -> None:
     execution = project.execution_events[event_id]
-    event = execution.event
     occurrence = execution.occurrence
     references = [item for item in event.attributions if item.kind == "referenced"]
     links: list[InputLink] = []
@@ -988,13 +1090,17 @@ def _apply_event(
             state.unordered_cross_file_references.append((occurrence, reference))
         if unbound and dataset.boundary is None:
             state.unbound_references.append((occurrence, reference))
-        for role in event.input_roles.get(name, ["formula"]):
+        for role in event.input_roles.get(reference.spelled_as or name, ["formula"]):
             links.append(
-                _input_link(project, dataset, name, role, unbound=unbound, unordered=unordered)
+                _input_link(
+                    project, dataset, name, role, unbound=unbound, unordered=unordered,
+                    spelled_as=reference.spelled_as,
+                    abbreviation_candidates=event.name_candidates.get(name),
+                )
             )
 
     # Each pair reads the names as they stood before this statement, even in a swap.
-    prior_bindings = {key: dataset.active.get(key) for key in event.input_roles}
+    prior_bindings = {item.variable: dataset.active.get(item.variable) for item in references}
     renamed_labels = {
         new: dataset.labels[old].model_copy(update={"variable": new})
         for new, old in event.renamed_from.items() if old in dataset.labels
@@ -1321,9 +1427,10 @@ def _project_provenance_events(
     for event_id, execution in enumerate(project.execution_events):
         if event_id not in selected:
             continue
+        event = state.resolved_events.get(event_id, execution.event)
         effects = tuple(
             item
-            for item in execution.event.attributions
+            for item in event.attributions
             if item.variable in selected[event_id] and item.kind != "referenced"
         )
         inputs: list[StatementInput] = []
@@ -1385,7 +1492,11 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
         origins = []
         boundaries = []
         column_only = []
+        names = []
         for alternative in alternatives:
+            for name in alternative.abbreviation_candidates:
+                if name not in names:
+                    names.append(name)
             for location in alternative.column_only_boundaries:
                 if location not in column_only:
                     column_only.append(location)
@@ -1405,6 +1516,8 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
             or item.dataset_boundary != first.dataset_boundary
             or item.candidate_boundaries != first.candidate_boundaries
             or item.column_only_boundaries != first.column_only_boundaries
+            or item.spelled_as != first.spelled_as
+            or item.abbreviation_candidates != first.abbreviation_candidates
             for item in alternatives
         ):
             merged.append(
@@ -1415,6 +1528,7 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
                     candidate_definitions=origins,
                     candidate_boundaries=boundaries,
                     column_only_boundaries=column_only,
+                    abbreviation_candidates=names,
                     unresolved_mentions=mentions,
                 )
             )

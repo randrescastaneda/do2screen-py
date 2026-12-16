@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Calculation reports retain abbreviated variable spellings and flag competing names. A unique name can be linked when the column names are known and the registry identifies the abbreviation setting (#19).
+
 - A merge can keep an empty column even when it discards its rows. The optional `StatementInput.column_only_boundaries` records this possibility separately from value sources. Appends respect literal `keep()` column lists.
 
 - Input reports show possible saved definitions and explain both outcomes of conditional creation.

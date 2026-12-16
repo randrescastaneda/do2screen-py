@@ -68,11 +68,10 @@ def build_result(
     """Project a parsed graph onto a ``TraceResult`` for one variable."""
     from do2screen.project import legacy_derivation
 
-    chunk, settings = legacy_derivation(graph, variable, follow_parents)
-    target_lifecycle = graph.lifecycle.get(variable, [])
+    chunk, settings, target_lifecycle = legacy_derivation(graph, variable, follow_parents)
     coverage = coverage_of(graph)
 
-    diagnostics = [item for parsed in graph.files for item in parsed.diagnostics]
+    diagnostics = list(chunk.project_diagnostics)
     return TraceResult(
         variable=variable,
         ranges=list(target_lifecycle),

@@ -103,6 +103,7 @@ class RangeAttribution(BaseModel):
     range: LineRange
     variable: str
     kind: Kind
+    spelled_as: str | None = None
 
 
 class VariableTrace(BaseModel):
@@ -198,6 +199,7 @@ class VariableEffect(BaseModel):
     kind: LifecycleKind
     conditional: bool = False
     renamed_from: str | None = None
+    spelled_as: str | None = None
 
 
 class UnresolvedMention(BaseModel):
@@ -213,6 +215,8 @@ class UnresolvedMention(BaseModel):
     possible_effect: Literal["modified", "read_only"] | None = None
     reference_role: Literal["checked_list", "merge_key"] | None = None
     condition_inputs: list[str] = Field(default_factory=list)
+    abbreviated_name: str | None = None
+    abbreviation_candidates: list[str] = Field(default_factory=list)
 
 
 class StatementInput(BaseModel):
@@ -221,6 +225,8 @@ class StatementInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     variable: str
+    spelled_as: str | None = None
+    abbreviation_candidates: list[str] = Field(default_factory=list)
     role: Literal["formula", "condition", "group", "previous_value"]
     definition: LineRange | None = None
     definition_occurrence: int | None = None

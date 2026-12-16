@@ -314,6 +314,29 @@ behavior and does not replay a source after its first traversal. Directory chunk
 use `per_source` ordering, retain deterministic source-local line order, and
 explicitly state that no global execution sequence is known.
 
+### Shortened variable names
+
+In a calculation, an exact name wins. After an explicit clear, a unique
+shortening of a known column can be resolved when the tracer can still
+account for all column names. The full name appears in the calculation
+and `spelled_as` preserves the shorter text on an input or changed
+variable. Physical attributions retain the original spelling. For example,
+in `replace total_s = 1 if total_s == 0`, both uses can refer to
+`total_score`. A new name on the left of a creation stays literal.
+
+An opened file may already contain an exact `total_s`. In that case the
+input keeps its spelling, `abbreviation_candidates` lists possible longer
+names, and `candidate_definitions` can point to earlier calculations.
+A possible change through a short name appears among the longer name's
+unresolved mentions. The tracer never opens data to decide the question.
+With multiple known matches, check the `ambiguous_abbreviation` diagnostic.
+
+The dictionary's `session_setting` role lets the tracer follow literal
+`set varabbrev off` and `set varabbrev on` instructions across files.
+Without this role, shortening can produce warnings but cannot establish
+a link. The check covers calculation inputs and modification targets.
+It does not expand arbitrary variable lists, rename patterns or macros.
+
 ### Conditional creation and uncertain mentions
 
 A creation under `capture` has `effect.conditional = True`. For example, after

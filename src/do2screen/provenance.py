@@ -88,6 +88,7 @@ def build_provenance_chunk(
                     kind=cast(LifecycleKind, kind),
                     conditional=event.conditional_creation and kind == "created",
                     renamed_from=event.renamed_from.get(attribution.variable),
+                    spelled_as=attribution.spelled_as,
                 )
             )
             variables_with_ranges.add(attribution.variable)
@@ -164,6 +165,8 @@ def _inline(text: str) -> str:
 
 def _input_description(evidence: StatementInput) -> str:
     name = _inline(evidence.variable)
+    if evidence.spelled_as:
+        name += f" (written as {_inline(evidence.spelled_as)})"
     role = {
         "formula": "Formula",
         "condition": "Condition",
@@ -198,11 +201,14 @@ def _input_description(evidence: StatementInput) -> str:
             "missing values. An empty column can prevent a later creation"
         )
     warning = ""
+    if evidence.abbreviation_candidates:
+        options = ", ".join(map(_inline, evidence.abbreviation_candidates))
+        warning = f" Possible longer names include {options}. Check the exact column names."
     if evidence.unresolved_mentions:
         uncertain = [m for m in evidence.unresolved_mentions if m.possible_effect != "read_only"]
         if uncertain:
             places = ", ".join(_mention_location(item) for item in uncertain)
-            warning = f" Unresolved code also names {name} at {places} and may affect its value."
+            warning += f" Unresolved code also names {name} at {places} and may affect its value."
         reads = [m for m in evidence.unresolved_mentions if m.possible_effect == "read_only"]
         if reads:
             places = ", ".join(_mention_location(item) for item in reads)
@@ -212,6 +218,8 @@ def _input_description(evidence: StatementInput) -> str:
 
 def _mention_location(mention: UnresolvedMention) -> str:
     location = _location(mention.range)
+    if mention.abbreviated_name:
+        location += f" (possible shortened name {_inline(mention.abbreviated_name)})"
     if mention.occurrence_sequence is not None:
         location += f" (occurrence {mention.occurrence_sequence})"
     if mention.kind:
@@ -254,8 +262,11 @@ def render_markdown(result: TraceResult) -> str:
         )
     if chunk.target_unresolved_mentions:
         places = ", ".join(_mention_location(item) for item in chunk.target_unresolved_mentions)
+        phrase = "explicitly names"
+        if any(item.abbreviated_name for item in chunk.target_unresolved_mentions):
+            phrase = "may refer to"
         lines.extend(
-            ["", f"Unresolved code explicitly names {_inline(chunk.variable)} at {places}."]
+            ["", f"Unresolved code {phrase} {_inline(chunk.variable)} at {places}."]
         )
     lines.extend(["", "## Derivation steps", ""])
     if not chunk.statements:
@@ -264,6 +275,9 @@ def render_markdown(result: TraceResult) -> str:
         effects = ", ".join(
             f"{_inline(effect.variable)} {effect.kind}" for effect in statement.effects
         )
+        for effect in statement.effects:
+            if effect.spelled_as:
+                effects += f" (written as {_inline(effect.spelled_as)})"
         lines.extend([f"### {effects}", "", f"Source {_location(statement.range)}"])
         if statement.occurrence_sequence is not None:
             lines[-1] += f" (occurrence {statement.occurrence_sequence})"

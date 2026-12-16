@@ -61,6 +61,9 @@ class ParsedEvent:
     conditional_creation: bool = False
     reads_previous_value: bool = True
     renamed_from: dict[str, str] = field(default_factory=dict)
+    abbreviation_mode: str | None = None
+    clears_columns: bool = False
+    name_candidates: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def mentioned_names(self) -> tuple[str, ...]:
@@ -603,6 +606,23 @@ class Parser:
             )
             return
 
+        if role == "session_setting" and re.fullmatch(r"obs\s+[0-9]+", rest.strip()):
+            self._record_unresolved(
+                parsed, statement, "no_variable_attribution", {"command": canonical},
+                mentions_variables=False,
+            )
+            return
+        if role == "session_setting" and rest.split()[:1] == ["varabbrev"]:
+            words = rest.split()
+            mode = "unknown"
+            if (len(words) == 2 and words[1] in ("on", "off")
+                    and not captured and not statement.brace_stack):
+                mode = words[1]
+            self._record_unresolved(
+                parsed, statement, "no_variable_attribution", {"command": canonical},
+                mentions_variables=False, abbreviation_mode=mode,
+            )
+            return
         file_ref = (
             grammar.dataset_file(statement.uncommented, command_token, role) if role else None
         )
@@ -618,6 +638,11 @@ class Parser:
                 {"command": canonical, "effect": effect},
                 dataset_action=action,
                 dataset_file=file_ref,
+                clears_columns=(
+                    action == "replace" and role in ("clear_data", "drop_listed")
+                    and not captured and not statement.brace_stack
+                    and self.registry.supports_session_settings()
+                ),
             )
             return
         if file_ref and file_ref.legacy_keys:
@@ -1003,6 +1028,8 @@ class Parser:
         range_columns: tuple[str, ...] = (),
         row_kind: str | None = None,
         dataset_file: grammar.DatasetFile | None = None,
+        abbreviation_mode: str | None = None,
+        clears_columns: bool = False,
     ) -> None:
         line_range = self._line_range(
             parsed,
@@ -1031,6 +1058,8 @@ class Parser:
                 kind="unresolved",
                 dataset_action=dataset_action,
                 dataset_file=dataset_file,
+                abbreviation_mode=abbreviation_mode,
+                clears_columns=clears_columns,
                 keep_columns=keep_columns,
                 range_columns=range_columns,
                 row_kind=row_kind,
