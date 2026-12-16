@@ -161,3 +161,33 @@ def test_using_only_rows_take_the_incoming_definition(tmp_path):
     )
     (value,) = trace_files([path], "z").provenance_chunk.statements[-1].inputs
     assert [r.start_line for r in value.candidate_definitions] == [1]
+
+
+def test_legacy_merge_links_literal_file_and_uses_each_key(tmp_path):
+    path = tmp_path / "legacy.do"
+    path.write_text("""gen x = raw
+save "old file.dta"
+use other.dta, clear
+merge id wave using "old file.dta"
+gen out = x
+""")
+    result = trace_files([path], "out")
+    value = result.provenance_chunk.statements[-1].inputs[0]
+    assert [c.start_line for c in value.candidate_definitions] == [1]
+    assert [(a.variable, a.kind) for a in result.attributed_ranges if a.range.start_line == 4] == [
+        ("_merge", "created"), ("id", "referenced"), ("wave", "referenced"),
+    ]
+    assert not trace_files([path], "wave").provenance_chunk.target_unresolved_mentions
+
+
+@pytest.mark.parametrize("args", [
+    'id using "one.dta" "two.dta"', 'id using "$folder/other.dta"',
+    'id using old.dta, keep(x)', 'id using old.dta, _merge(check)',
+    'id* using old.dta', 'id id using old.dta', 'id using',
+])
+def test_uncertain_legacy_merge_stays_unresolved(tmp_path, args):
+    path = tmp_path / "uncertain.do"
+    path.write_text(f"merge {args}")
+    result = trace_files([path], "id")
+    assert not result.attributed_ranges
+    assert len(result.unresolved_blocks) == 1

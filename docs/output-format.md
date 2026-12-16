@@ -275,6 +275,37 @@ rows, both files can still supply a possible definition. Macro paths, wildcard
 selections, and unmodeled options do not supply saved-file links. Unobserved
 code that could write a dataset clears the remembered saves in that execution order.
 `dataset_boundary` locates the change of dataset when it limits a link.
+Check `candidate_boundaries` as well. When several file operations could
+supply an external column, this list includes the original load and the
+additional operations. For a located definition it lists later operations
+that could contribute rows from other files. If different directory roots
+reach the same statement, it can list the different loads seen on those
+visits. Older records default to an empty list. An empty list cannot rule
+out sources in unsupported code.
+
+For example, after `use first.dta` and `append using second.dta`, a later
+`capture generate x = .` can depend on either file. A simple merge or append
+with a macro in the filename may introduce a column even after a drop.
+The tracer can point to that instruction without identifying the file.
+The Markdown report lists these possible sources and saved definitions.
+To distinguish the outcomes, check which columns were present immediately
+before the attempted creation. A column containing only missing values
+could already have been present.
+
+Row and column selection have different effects. For example, after
+`merge 1:1 id using second.dta, keep(master)`, a column unique to the
+second file may still exist, with missing values in every retained row.
+It can prevent a later `capture generate` from creating a replacement.
+`column_only_boundaries` lists these possible sources of column names.
+They supply no observed values from the excluded rows. The same applies
+to columns unique to the first file with `keep(using)`. The merge keys
+retain the surviving rows' values.
+
+In an append's `keep()` or a merge's `keepusing()`, `_all` allows all
+columns. A selection like `keep(score)` can admit `score_total` when
+short names are allowed and the incoming file has no known exact `score`.
+These checks do not resolve wildcards or dynamic column lists.
+
 `unresolved_mentions` identifies earlier unresolved code that explicitly names
 the input and may affect its value. An absence of such mentions does not rule
 out code with dynamically constructed names.
@@ -287,6 +318,33 @@ behavior and does not replay a source after its first traversal. Directory chunk
 use `per_source` ordering, retain deterministic source-local line order, and
 explicitly state that no global execution sequence is known.
 
+### Shortened variable names
+
+In a calculation, an exact name wins. After an explicit clear, a unique
+shortening of a known column can be resolved when the tracer can still
+account for all column names. The full name appears in the calculation
+and `spelled_as` preserves the shorter text on an input or changed
+variable. Physical attributions retain the original spelling. For example,
+in `replace total_s = 1 if total_s == 0`, both uses can refer to
+`total_score`. A new name on the left of a creation stays literal.
+
+An opened file may already contain an exact `total_s`. In that case the
+input keeps its spelling, `abbreviation_candidates` lists possible longer
+names, and `candidate_definitions` can point to earlier calculations.
+A possible change through a short name appears among the longer name's
+unresolved mentions. Repeated changes through the same spelling remain
+possible until the name is established. A rename removes the earlier
+spelling from consideration. Captured multi-column renames and drops can fail as a whole, so the
+tracer reports those instructions as unresolved.
+The tracer never opens data to decide the question.
+With multiple known matches, check the `ambiguous_abbreviation` diagnostic.
+
+The dictionary's `session_setting` role lets the tracer follow literal
+`set varabbrev off` and `set varabbrev on` instructions across files.
+Without this role, shortening can produce warnings but cannot establish
+a link. The check covers calculation inputs and modification targets.
+It does not expand arbitrary variable lists, rename patterns or macros.
+
 ### Conditional creation and uncertain mentions
 
 A creation under `capture` has `effect.conditional = True`. For example, after
@@ -296,6 +354,11 @@ column could have come from the file. A known earlier definition or a saved
 candidate is retained when available. When the name already has an active
 definition, later uses still point to it. The conditional attempt remains
 visible when tracing the name itself. No data are opened to test existence.
+
+A single `capture rename old new` is also conditional. Its effect retains
+`renamed_from`. An existing `new` prevents the move. If the incoming columns
+are unknown, check both the source `old` and the possible previous value of
+`new`. The original column may still exist after a failed rename.
 
 Each unresolved mention can carry a `kind`. A name may occur in the variable
 list (`varlist`), a `condition`, a `weight`, or an `option`. In `order(id y)`,
@@ -704,3 +767,19 @@ Project input diagnostics are serialized in `project_diagnostics` on successful
 JSON partial results and rendered under file-wide context in
 Markdown. They are not emitted as stderr errors. Parser terminal uncertainty
 remains in `unresolved_blocks` and is likewise rendered in Markdown.
+
+An unresolved mention can also carry an optional `reference_role`. This
+describes the role of the name in the source. The unresolved instruction
+and the original mention remain available.
+
+- `checked_list` records a literal local list followed by a word count, an
+  indexed variable check and a column selection. The check covers direct
+  uses in the same source file. It cannot establish which names exist at
+  runtime, how a caller uses a local, or whether a check succeeded.
+- `merge_key` identifies a literal key before a single dynamic filename in
+  an older merge. The file and the source of any incoming rows remain
+  unknown. This role does not mean that a merge preserves every value.
+
+A name between statistic specifiers such as `(mean)x (mean)y` can be
+reported as a possible modification. A grouping name in `by(id)` remains
+a separate option argument. Neither constitutes a confirmed calculation.

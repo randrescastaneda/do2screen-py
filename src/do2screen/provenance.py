@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
 from do2screen.models import (
@@ -41,6 +41,7 @@ class ProvenanceEvent:
     inputs: tuple[StatementInput, ...] | None = None
     statement_text: str | None = None
     conditional_creation: bool = False
+    renamed_from: dict[str, str] = field(default_factory=dict)
 
 
 def build_provenance_chunk(
@@ -86,6 +87,8 @@ def build_provenance_chunk(
                     variable=attribution.variable,
                     kind=cast(LifecycleKind, kind),
                     conditional=event.conditional_creation and kind == "created",
+                    renamed_from=event.renamed_from.get(attribution.variable),
+                    spelled_as=attribution.spelled_as,
                 )
             )
             variables_with_ranges.add(attribution.variable)
@@ -162,6 +165,8 @@ def _inline(text: str) -> str:
 
 def _input_description(evidence: StatementInput) -> str:
     name = _inline(evidence.variable)
+    if evidence.spelled_as:
+        name += f" (written as {_inline(evidence.spelled_as)})"
     role = {
         "formula": "Formula",
         "condition": "Condition",
@@ -174,22 +179,36 @@ def _input_description(evidence: StatementInput) -> str:
             source += f" (occurrence {evidence.definition_occurrence})"
     elif evidence.status == "unordered":
         source = "definition depends on unknown file order"
-        if evidence.candidate_definitions:
-            source += ". Possible definitions: " + ", ".join(
-                _location(item) for item in evidence.candidate_definitions
-            )
     elif evidence.status == "unbound":
         source = "no active definition at this step"
+    elif evidence.candidate_definitions:
+        source = "which earlier value reached this step is uncertain"
     else:
         source = "definition not found in the supplied files"
-    if evidence.dataset_boundary is not None:
+    if evidence.candidate_boundaries:
+        places = ", ".join(_location(item) for item in evidence.candidate_boundaries)
+        source += f". Files brought in at {places} could supply values for some rows"
+    elif evidence.dataset_boundary is not None:
         source += f" after the dataset changed at {_location(evidence.dataset_boundary)}"
+    if evidence.candidate_definitions:
+        source += ". Possible earlier definitions appear at " + ", ".join(
+            _location(item) for item in evidence.candidate_definitions
+        )
+    if evidence.column_only_boundaries:
+        places = ", ".join(_location(item) for item in evidence.column_only_boundaries)
+        source += (
+            f". The row selection at {places} may leave {name} present with only "
+            "missing values. An empty column can prevent a later creation"
+        )
     warning = ""
+    if evidence.abbreviation_candidates:
+        options = ", ".join(map(_inline, evidence.abbreviation_candidates))
+        warning = f" Possible longer names include {options}. Check the exact column names."
     if evidence.unresolved_mentions:
         uncertain = [m for m in evidence.unresolved_mentions if m.possible_effect != "read_only"]
         if uncertain:
             places = ", ".join(_mention_location(item) for item in uncertain)
-            warning = f" Unresolved code also names {name} at {places} and may affect its value."
+            warning += f" Unresolved code also names {name} at {places} and may affect its value."
         reads = [m for m in evidence.unresolved_mentions if m.possible_effect == "read_only"]
         if reads:
             places = ", ".join(_mention_location(item) for item in reads)
@@ -199,11 +218,19 @@ def _input_description(evidence: StatementInput) -> str:
 
 def _mention_location(mention: UnresolvedMention) -> str:
     location = _location(mention.range)
+    if mention.abbreviated_name:
+        location += f" (possible shortened name {_inline(mention.abbreviated_name)})"
     if mention.occurrence_sequence is not None:
         location += f" (occurrence {mention.occurrence_sequence})"
     if mention.kind:
         detail = _inline(mention.option_name) + " option" if mention.option_name else mention.kind
         location += f" ({detail})"
+    if mention.reference_role == "merge_key":
+        location += " (used to match rows across files, source uncertain)"
+    elif mention.reference_role == "checked_list":
+        location += " (name checked in a list, read only)"
+    elif mention.possible_effect == "modified" and not mention.body_range:
+        location += " (value may change)"
     if mention.body_range:
         action = "read only" if mention.possible_effect == "read_only" else "possible modification"
         location += f" — {action} at {_location(mention.body_range)}"
@@ -235,8 +262,11 @@ def render_markdown(result: TraceResult) -> str:
         )
     if chunk.target_unresolved_mentions:
         places = ", ".join(_mention_location(item) for item in chunk.target_unresolved_mentions)
+        phrase = "explicitly names"
+        if any(item.abbreviated_name for item in chunk.target_unresolved_mentions):
+            phrase = "may refer to"
         lines.extend(
-            ["", f"Unresolved code explicitly names {_inline(chunk.variable)} at {places}."]
+            ["", f"Unresolved code {phrase} {_inline(chunk.variable)} at {places}."]
         )
     lines.extend(["", "## Derivation steps", ""])
     if not chunk.statements:
@@ -245,11 +275,30 @@ def render_markdown(result: TraceResult) -> str:
         effects = ", ".join(
             f"{_inline(effect.variable)} {effect.kind}" for effect in statement.effects
         )
+        for effect in statement.effects:
+            if effect.spelled_as:
+                effects += f" (written as {_inline(effect.spelled_as)})"
         lines.extend([f"### {effects}", "", f"Source {_location(statement.range)}"])
         if statement.occurrence_sequence is not None:
             lines[-1] += f" (occurrence {statement.occurrence_sequence})"
-        if any(effect.conditional for effect in statement.effects):
-            lines.extend(["", "Creation is conditional. An existing value may have been kept."])
+        for effect in statement.effects:
+            if not effect.conditional:
+                continue
+            name = _inline(effect.variable)
+            if effect.renamed_from:
+                source = _inline(effect.renamed_from)
+                lines.extend([
+                    "",
+                    f"Rename is conditional. If {name} already exists, it keeps its values. "
+                    f"Otherwise a successful rename moves {source} to {name}.",
+                ])
+                continue
+            lines.extend([
+                "",
+                f"Creation is conditional. If {name} already exists, it keeps its values. "
+                f"If it is absent and the instruction succeeds, the expression creates {name}. "
+                "The source text alone does not show whether the instruction succeeded.",
+            ])
         code = _statement_code(statement)
         if code:
             fence = _fence_for([code])

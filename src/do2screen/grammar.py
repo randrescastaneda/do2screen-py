@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 
 # -- tokenization -----------------------------------------------------------
 
@@ -198,9 +199,24 @@ def rename_pairs(code: str) -> dict[str, str]:
         old, new = tokens[1:end], tokens[end + 2:-1]
     else:
         return {}
+    return _literal_pairs(old, new)
+
+
+def paired_rename(code: str) -> dict[str, str]:
+    """Match two explicit lists separated by one slash, in either direction."""
+    parts = re.split(r"[/\\]", code)
+    if len(parts) != 2:
+        return {}
+    return _literal_pairs(parts[0].split(), parts[1].split())
+
+
+def _literal_pairs(old: list[str], new: list[str]) -> dict[str, str]:
     if not old or len(old) != len(new) or len(set(old)) != len(old) or len(set(new)) != len(new):
         return {}
-    if any(not _IDENT_RE.fullmatch(name) or name in _SYSTEM_NAMES for name in old + new):
+    if any(
+        len(name) > 32 or not _IDENT_RE.fullmatch(name) or name in _SYSTEM_NAMES
+        for name in old + new
+    ):
         return {}
     return dict(zip(new, old))
 
@@ -280,6 +296,7 @@ class Mention:
     option_name: str | None = None
     possible_effect: str | None = None
     conditions: tuple[str, ...] = ()
+    reference_role: Literal["checked_list", "merge_key"] | None = None
 
 
 def literal_list(code: str) -> list[str]:
@@ -335,6 +352,27 @@ def literal_mentions(code: str) -> tuple[Mention, ...]:
     return tuple(dict.fromkeys(found))
 
 
+def statistic_list_mentions(code: str) -> tuple[Mention, ...]:
+    """Keep names between successive statistic specifiers as possible changes.
+
+    In '(mean)x (sum)y', x is a column, not a call to x(sum). Never
+    expand a wildcard into a guessed list of output columns.
+    """
+    body = code.partition(",")[0]
+    groups = re.split(r"\([A-Za-z_]\w*\)", body)
+    if len(groups) < 3 or groups[0].strip():
+        return ()
+    names = []
+    for group in groups[1:]:
+        columns = keep_columns(group)
+        if not columns:
+            return ()
+        for name in columns:
+            if _plain_name(name) and name not in names:
+                names.append(name)
+    return tuple(Mention(name, "varlist", possible_effect="modified") for name in names)
+
+
 def keep_columns(code: str) -> tuple[str, ...]:
     """Accept only literal names and simple Stata column patterns."""
     words = code.split()
@@ -344,6 +382,29 @@ def keep_columns(code: str) -> tuple[str, ...]:
     ):
         return ()
     return tuple(words)
+
+
+def range_columns(code: str) -> tuple[str, ...]:
+    """Return guaranteed names and patterns in a list containing column ranges.
+
+    Both endpoints survive, but the intervening names depend on dataset order.
+    """
+    if "-" not in code:
+        return ()
+    known = []
+    for word in re.sub(r"\s*-\s*", "-", code).split():
+        if "-" not in word:
+            if not keep_columns(word):
+                return ()
+            known.append(word)
+            continue
+        ends = word.split("-")
+        if len(ends) != 2 or any(
+            not name.isidentifier() or name in ("if", "in", "_all") for name in ends
+        ):
+            return ()
+        known.extend(ends)
+    return tuple(known)
 
 
 def _top_level_comma(tokens: list[Token]) -> int:
@@ -461,8 +522,156 @@ def _restructure_shape(tokens: list[Token]) -> Shape | None:
     )
 
 
-READ_ROLES = {"read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
-              "note_target", "display_format", "read_summary", "read_table", "order_columns"}
+STATISTIC_ROLES = {"read_grouped_statistic", "read_threshold_statistic"}
+OUTPUT_ROLES = {"imputation_output", "quantile_output"}
+
+
+def collection_replaces_data(code: str) -> bool:
+    """Recognize an explicit fresh collection load without inferring its path."""
+    tokens = tokenize(code)
+    if not tokens or tokens[0].text != ",":
+        return False
+    flags = set()
+    arguments = set()
+    depth = 0
+    for i, token in enumerate(tokens[1:], 1):
+        word = token.text
+        if word == "(":
+            depth += 1
+        elif word == ")":
+            if not depth:
+                return False
+            depth -= 1
+        elif not depth:
+            if i + 1 < len(tokens) and tokens[i + 1].text == "(":
+                arguments.add(word)
+            else:
+                flags.add(word)
+    # Information, repository, append and merge operations are distinct.
+    # Only the explicit clear form establishes a new external dataset here.
+    return (not depth and flags - {"noppp"} == {"clear"}
+            and any("country".startswith(a) for a in arguments if len(a) >= 4)
+            and any("years".startswith(a) for a in arguments)
+            and not any("repository".startswith(a) for a in arguments if len(a) >= 4))
+
+
+def _plain_name(word: str) -> bool:
+    return bool(_IDENT_RE.fullmatch(word) and len(word) <= 32
+                and word not in _SYSTEM_NAMES and word not in ("if", "in"))
+
+
+def statistic_shape(code: str, role: str) -> Shape:
+    """Read simple statistical instructions with literal inputs and option arguments.
+
+    A weight assignment is separate from the formula. Reject expressions, multiple
+    weights and unknown options rather than losing a possible input or output.
+    """
+    words = [t.text for t in tokenize(code)]
+    if any(is_macro(w) for w in words):
+        return Shape("macro", has_macro=True)
+    unknown = Shape("unsupported")
+    comma = words.index(",") if "," in words else len(words)
+    body, options = words[:comma], words[comma + 1:]
+    if comma < len(words) and not options:
+        return unknown
+    weight = []
+    if len(body) >= 5 and body[-5] == "[" and body[-3] == "=" and body[-1] == "]":
+        allowed = ("aw", "fw", "aweight", "fweight")
+        if role == "quantile_output":
+            allowed += ("pw", "pweight")
+        elif role in STATISTIC_ROLES:
+            allowed += ("w", "pw", "pweight")
+        if body[-4] not in allowed:
+            return unknown
+        if not _plain_name(body[-2]):
+            return unknown
+        weight = [body[-2]]
+        body = body[:-5]
+    conditions = []
+    if "if" in body:
+        index = body.index("if")
+        condition, body = body[index + 1:], body[:index]
+        if (len(condition) != 3 or not _plain_name(condition[0])
+                or condition[1] not in ("==", "!=", "<", ">", "<=", ">=")
+                or not is_numeric(condition[2])):
+            return unknown
+        conditions = [condition[0]]
+    # Only single-argument options are supported. Never take just the first
+    # one when another option could supply a second output or a grouping key.
+    args = {}
+    for i in range(0, len(options), 4):
+        chunk = options[i:i + 4]
+        if len(chunk) != 4 or chunk[1] != "(" or chunk[3] != ")" or chunk[0] in args:
+            return unknown
+        args[chunk[0]] = chunk[2]
+    if role in OUTPUT_ROLES:
+        return _statistic_output(role, body, args, weight, conditions)
+    if role not in STATISTIC_ROLES or len(body) != 1 or not _plain_name(body[0]):
+        return unknown
+    groups = []
+    if "by" in args:
+        group = args.pop("by")
+        if not _plain_name(group):
+            return unknown
+        groups.append(group)
+    sources = body + weight
+    if role == "read_threshold_statistic":
+        threshold = args.pop("p", "")
+        if _plain_name(threshold):
+            sources.append(threshold)
+        elif not is_numeric(threshold):
+            return unknown
+    if args:
+        return unknown
+    return Shape("read", sources=sources, qualifier_sources=conditions, group_sources=groups)
+
+
+def _statistic_output(
+    role: str, body: list[str], args: dict[str, str], weight: list[str], conditions: list[str]
+) -> Shape:
+    """Separate output options from quantile assignments with cutpoint inputs."""
+    unknown = Shape("unsupported")
+    if role == "imputation_output":
+        if not 2 <= len(body) <= 31 or not all(map(_plain_name, body)):
+            return unknown
+        outputs = {}
+        for option, name in args.items():
+            if "generate".startswith(option):
+                key = "value"
+            elif "varp".startswith(option):
+                key = "variance"
+            else:
+                return unknown
+            if key in outputs or not _plain_name(name) or name in body + weight + conditions:
+                return unknown
+            outputs[key] = name
+        if "value" not in outputs or len(set(outputs.values())) != len(outputs):
+            return unknown
+        return Shape("assignment", targets=list(outputs.values()), sources=body + weight,
+                     qualifier_sources=conditions, restricted=bool(conditions))
+    if role == "quantile_output":
+        if (len(body) != 3 or body[1] != "=" or not _plain_name(body[0])
+                or not _plain_name(body[2]) or len(args) > 1):
+            return unknown
+        sources = [body[2]] + weight
+        for option, value in args.items():
+            if "cutpoints".startswith(option) and _plain_name(value):
+                sources.append(value)
+            elif not ("nquantiles".startswith(option) and re.fullmatch(r"[0-9]{1,10}", value)
+                      and int(value) >= 2):
+                return unknown
+        if body[0] in sources + conditions:
+            return unknown
+        return Shape("assignment", targets=[body[0]], sources=sources,
+                     qualifier_sources=conditions, restricted=bool(conditions))
+    return unknown
+
+
+READ_ROLES = STATISTIC_ROLES | {
+    "read_varlist", "read_expression", "read_levels", "duplicates_subcommand",
+    "note_target", "display_format", "read_summary", "read_table", "order_columns",
+    "sort_rows",
+}
 
 
 def read_shape(code: str, role: str) -> Shape:
@@ -470,6 +679,14 @@ def read_shape(code: str, role: str) -> Shape:
     tokens = tokenize(code)
     if any(is_macro(token.text) for token in tokens):
         return Shape("macro", has_macro=True)
+    if role == "sort_rows":
+        body, comma, options = code.partition(",")
+        names = literal_list(body)
+        if not names or any(len(name) > 32 or name in ("if", "in") for name in names):
+            return Shape("unsupported")
+        if comma and options.strip() != "stable":
+            return Shape("unsupported")
+        return Shape("read", sources=names)
     if role == "display_format":
         names = format_variables(code)
         return Shape("read", sources=names) if names is not None else Shape("unsupported")
@@ -554,6 +771,8 @@ class DatasetFile:
     includes_matches: bool = True
     includes_master_values: bool = True
     kept_rows: tuple[str, ...] = ()
+    legacy_keys: tuple[str, ...] = ()
+    merge_keys: frozenset[str] = frozenset()
 
 
 def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile | None:
@@ -574,7 +793,7 @@ def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile 
             return None
         seen.add(name)
         if name == "keepusing" and words and all(_IDENT_RE.fullmatch(w) for w in words):
-            columns = frozenset(keys + words)
+            columns = None if "_all" in words else frozenset(keys + words)
         elif name == "keep" and words:
             kept_rows = tuple(words)
             results = {keep_codes.get(w, w) for w in words}
@@ -588,7 +807,8 @@ def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile 
             return None
         options = options[option.end():].lstrip()
     return DatasetFile(
-        path, kept_rows=kept_rows, keepusing=columns, includes_using_only="2" in results,
+        path, kept_rows=kept_rows, keepusing=columns, merge_keys=frozenset(keys),
+        includes_using_only="2" in results,
         includes_matches="3" in results, includes_master_values=bool(results & {"1", "3"}),
     )
 
@@ -602,14 +822,39 @@ def merge_options(code: str, keys: list[str]) -> DatasetFile | None:
     return _merge_file(None, code[tokens[comma].end:].strip(), keys)
 
 
+def _dynamic_input(raw: str, token: str, *, keyed: bool) -> re.Match[str] | None:
+    """Recognize a single macro path without expanding it or assuming any options."""
+    before = rf"\s*{re.escape(token)}\s+"
+    if keyed:
+        before += r"(?:(?:1|m):(?:1|m)\s+)?(?P<keys>(?:[A-Za-z_]\w*\s+)+)"
+    path = r"""using\s+(?P<path>"[^"]+"|`[A-Za-z_]\w*')\s*"""
+    match = re.fullmatch(before + path, raw)
+    macro = r"`[A-Za-z_]\w*'|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"
+    return match if match and re.search(macro, match["path"]) else None
+
+
+def unresolved_merge_keys(raw: str, token: str) -> tuple[str, ...]:
+    """Recognize literal keys before one dynamic filename, without resolving the file."""
+    match = _dynamic_input(raw, token, keyed=True)
+    if not match:
+        return ()
+    keys = literal_list(match["keys"])
+    if len(set(keys)) != len(keys) or any(
+        not _plain_name(name) or name == "using" for name in keys
+    ):
+        return ()
+    return tuple(keys)
+
+
 def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
-    """Match a complete literal file reference, without expanding data-dependent syntax."""
+    """Identify file and selection evidence without expanding a macro path."""
     path = r'(?:"(?P<quoted>[^"\x24\x60\x27]+)"|(?P<bare>[A-Za-z0-9_./:\\-]+))'
     if role == "merge":
         before = r"(?:1|m):(?:1|m)\s+(?P<keys>(?:[A-Za-z_]\w*\s+)+)using\s+"
         options = r"(?:\s*,\s*(?P<options>.*?))?"
     elif role == "append_data":
-        before, options = r"using\s+", ""
+        before = r"using\s+"
+        options = r"(?:\s*,\s*keep\((?P<columns>[^()]*)\))?"
     elif role == "replace_data":
         before, options = r"(?:using\s+)?", r"(?:\s*,\s*clear)?"
     elif role == "save_data":
@@ -618,11 +863,38 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
         return None
     pattern = rf"\s*{re.escape(token)}\s+{before}{path}{options}\s*(?://.*)?"
     match = re.fullmatch(pattern, raw)
+    if not match and role in ("merge", "append_data"):
+        # Match only one path. Quoted commas can belong to the filename.
+        dynamic = r"""(?P<ref>"[^"]+"|`[A-Za-z_]\w*')"""
+        match = re.fullmatch(rf"\s*{re.escape(token)}\s+{before}{dynamic}{options}\s*", raw)
+        if match and not _dynamic_input(raw[:match.end("ref")], token, keyed=role == "merge"):
+            return None
+        if not match and role == "merge" and unresolved_merge_keys(raw, token):
+            return DatasetFile(None)
+    if not match and role == "merge":
+        # Stata 10 accepts keys without a cardinality. Its options have
+        # different meanings, so accept only a single file and no options.
+        legacy = rf"\s*{re.escape(token)}\s+(?P<keys>(?:[A-Za-z_]\w*\s+)+)using\s+{path}\s*"
+        match = re.fullmatch(legacy, raw)
+        if match:
+            keys = literal_list(match["keys"])
+            if not keys or len(set(keys)) != len(keys) or any(
+                len(key) > 32 or key in ("using", "if", "in") for key in keys
+            ):
+                return None
+            return DatasetFile(match["quoted"] or match["bare"], legacy_keys=tuple(keys))
     if not match:
         return None
-    filename = match["quoted"] or match["bare"]
+    filename = match.groupdict().get("quoted") or match.groupdict().get("bare")
     if role == "merge":
         return _merge_file(filename, match["options"] or "", match["keys"].split())
+    if role == "append_data" and match["columns"] is not None:
+        columns = match["columns"].split()
+        if columns == ["_all"]:
+            return DatasetFile(filename)
+        if not columns or not all(_plain_name(word) and word != "_all" for word in columns):
+            return None
+        return DatasetFile(filename, keepusing=frozenset(columns))
     return DatasetFile(filename)
 
 
@@ -633,6 +905,9 @@ def label_shape(code: str) -> Shape:
         return Shape("unsupported")
     word = tokens[0].text
     args = [token.text for token in tokens[1:_top_level_comma(tokens)]]
+    if "list".startswith(word) and all(t.text.isidentifier() for t in tokens[1:]):
+        # These names refer to label sets even when a column shares the name.
+        return Shape("read")
     if word == "drop" and args and all(_IDENT_RE.fullmatch(arg) for arg in args):
         return Shape("label_definition", label_drops=tuple(args))
     if len(word) >= 2 and "define".startswith(word):

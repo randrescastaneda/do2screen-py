@@ -55,3 +55,26 @@ def test_short_label_words_remain_variable_names_in_other_commands(tmp_path):
     path.write_text("drop def val var", encoding="utf-8")
     result = trace_files([path], "def")
     assert [a.variable for a in result.attributed_ranges] == ["def", "val", "var"]
+
+
+@pytest.mark.parametrize("word", ["l", "li", "lis", "list"])
+def test_listing_label_names_does_not_use_or_redefine_variables(tmp_path, word):
+    path = tmp_path / "labels.do"
+    path.write_text(
+        f'la def y 1 "Yes"\nla def été 1 "Summer"\nla {word} y été\ngen y = 1\nla val y y',
+        encoding="utf-8",
+    )
+    result = trace_files([path], "y", include_labels=True)
+    block = next(b for b in result.unresolved_blocks if b.range.start_line == 3)
+    assert block.reason == "no_variable_attribution"
+    chunk = result.provenance_chunk
+    assert not chunk.target_unresolved_mentions
+    assert [s.range.start_line for s in chunk.statements] == [4, 5]
+    assert [d.range.start_line for d in chunk.value_labels[0].definitions] == [1]
+
+
+def test_label_listing_with_unknown_options_stays_unresolved(tmp_path):
+    path = tmp_path / "labels.do"
+    path.write_text("label list y, unknown(x)")
+    result = trace_files([path], "y")
+    assert result.unresolved_blocks[0].reason == "unsupported_syntax"

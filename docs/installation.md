@@ -6,7 +6,7 @@
 - pydantic v2 (installed automatically)
 
 The legacy single-file API and CLI can run without the optional registry, but
-commands then remain unresolved. Project tracing requires an installed,
+commands then remain unresolved. Project tracing requires an installed
 `stata-registry>=0.6.0` with command roles and source-file support.
 
 ## Install from PyPI
@@ -14,6 +14,18 @@ commands then remain unresolved. Project tracing requires an installed,
 ```sh
 python -m pip install do2screen-py
 ```
+
+!!! note "About `stata-registry`"
+    For variable tracing and the full test suite, use Git to install the tested
+    dictionary. Upgrade do2screen-py to 1.2.0 or later first. The older 0.6.0
+    dictionary remains supported. The revision below also identifies session
+    settings, paired renames and additional statistical outputs.
+
+    ```sh
+    python -m pip install --upgrade "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@31097c915d0f25f496b7e2bc586b1a31d29bd672"
+    ```
+
+    All tracing entry points reject an installed dictionary with an incompatible version or missing roles. With no dictionary installed, single-file tracing can still report unresolved statements.
 
 ## Install from source
 
@@ -30,15 +42,6 @@ pip install -e ".[test]"                # pytest
 pip install -e ".[dev]"                 # build, pytest, Ruff, and Twine
 pip install -e ".[docs]"                # mkdocs-material + mkdocstrings
 ```
-
-!!! note "About `stata-registry`"
-    Install the tested command dictionary for variable tracing and for the full test suite.
-
-    ```sh
-    python -m pip install "stata-registry @ git+https://github.com/randrescastaneda/stata-command-registry.git@7d3d6a979b73d257f52a8e4fcbaa8fed6b7a20e2"
-    ```
-
-    All tracing entry points reject an installed dictionary with an incompatible version or missing roles. With no dictionary installed, single-file tracing can still report unresolved statements.
 
 ## CLI Quickstart
 

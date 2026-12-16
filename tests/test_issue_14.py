@@ -63,3 +63,63 @@ def test_nested_index_does_not_end_weight(tmp_path):
     path.write_text("mycmd x if z == 1 [pw=wt[_n]+adjustment], order(y)")
     (mention,) = trace_files([path], "adjustment").provenance_chunk.target_unresolved_mentions
     assert mention.kind == "weight"
+
+
+def test_column_range_keeps_explicit_names_without_guessing_order(tmp_path):
+    path = tmp_path / "columns.do"
+    path.write_text("gen middle = raw\nkeep id a-z key\ngen out = middle + key")
+    result = trace_files([path], "out")
+    (block,) = result.unresolved_blocks
+    assert block.range.start_line == 2
+    assert block.context["reason"] == "unknown_column_order"
+    middle, key = result.provenance_chunk.statements[-1].inputs
+    assert middle.definition is None
+    assert [r.start_line for r in middle.candidate_definitions] == [1]
+    assert not key.unresolved_mentions
+    assert not trace_files([path], "a").provenance_chunk.target_unresolved_mentions
+
+
+def test_invalid_column_range_does_not_hide_unknown_syntax(tmp_path):
+    path = tmp_path / "columns.do"
+    path.write_text("keep key a-b-c")
+    result = trace_files([path], "key")
+    assert result.provenance_chunk.target_unresolved_mentions
+
+
+def test_range_may_allow_a_new_creation_while_keeping_endpoints(tmp_path):
+    path = tmp_path / "selected.do"
+    path.write_text("""clear
+set obs 1
+gen flag = 1
+gen y = 1
+gen z = 2
+gen x = 123
+keep flag y - z
+cap gen x = flag
+gen out = x + y + z
+""")
+    result = trace_files([path], "out")
+    steps = {s.range.start_line: s for s in result.provenance_chunk.statements}
+    formula, prior = steps[8].inputs
+    assert formula.definition.start_line == 3
+    assert prior.role == "previous_value"
+    assert prior.definition is None
+    assert [r.start_line for r in prior.candidate_definitions] == [6]
+    assert [i.definition.start_line for i in steps[9].inputs] == [8, 4, 5]
+
+
+def test_range_preserves_pattern_matches_and_previously_saved_data(tmp_path):
+    path = tmp_path / "saved.do"
+    path.write_text("""gen score1 = 1
+gen a = 2
+gen z = 3
+save original.dta
+keep score* a-z
+gen copy = score1
+use original.dta, clear
+gen again = score1
+""")
+    copy = trace_files([path], "copy").provenance_chunk.statements[-1]
+    assert copy.inputs[0].definition.start_line == 1
+    again = trace_files([path], "again").provenance_chunk.statements[-1]
+    assert [r.start_line for r in again.inputs[0].candidate_definitions] == [1]

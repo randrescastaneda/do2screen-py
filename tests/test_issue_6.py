@@ -48,3 +48,20 @@ def test_indeterminate_pairs_remain_unresolved(tmp_path, arguments):
     result = trace_files([path], "c")
     assert not result.attributed_ranges
     assert [b.reason for b in result.unresolved_blocks] == ["unsupported_syntax"]
+
+
+def test_rename_effects_retain_individual_sources_and_older_records_load(tmp_path):
+    from do2screen.models import TraceResult
+
+    path = tmp_path / "pairs.do"
+    path.write_text("rename (a b) (c d)\ngen both = d + c")
+    result = trace_files([path], "both")
+    pair, assignment = result.provenance_chunk.statements
+    assert {e.variable: e.renamed_from for e in pair.effects} == {"c": "a", "d": "b"}
+    assert assignment.effects[0].renamed_from is None
+    saved = result.model_dump(mode="json")
+    for step in saved["provenance_chunk"]["statements"]:
+        for effect in step["effects"]:
+            effect.pop("renamed_from")
+    old = TraceResult.model_validate(saved)
+    assert old.provenance_chunk.statements[0].effects[0].renamed_from is None

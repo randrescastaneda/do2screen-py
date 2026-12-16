@@ -193,6 +193,11 @@ class RegistryAdapter:
                 f"Registry command-role lookup failed for {command!r}: {exc}"
             ) from exc
 
+    def supports_session_settings(self) -> bool:
+        """Older dictionaries cannot distinguish settings that change name resolution."""
+        roles = getattr(self._module, "available_command_roles", None)
+        return callable(roles) and "session_setting" in roles()
+
     def variable_effect(self, command: str) -> str:
         """Return the dataset effect of a canonical command: ``creates``,
         ``modifies``, ``renames``, ``removes``, ``labels``, ``restructures``,
