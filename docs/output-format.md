@@ -704,3 +704,19 @@ Project input diagnostics are serialized in `project_diagnostics` on successful
 JSON partial results and rendered under file-wide context in
 Markdown. They are not emitted as stderr errors. Parser terminal uncertainty
 remains in `unresolved_blocks` and is likewise rendered in Markdown.
+
+An unresolved mention can also carry an optional `reference_role`. This
+describes the role of the name in the source. The unresolved instruction
+and the original mention remain available.
+
+- `checked_list` records a literal local list followed by a word count, an
+  indexed variable check and a column selection. The check covers direct
+  uses in the same source file. It cannot establish which names exist at
+  runtime, how a caller uses a local, or whether a check succeeded.
+- `merge_key` identifies a literal key before a single dynamic filename in
+  an older merge. The file and the source of any incoming rows remain
+  unknown. This role does not mean that a merge preserves every value.
+
+A name between statistic specifiers such as `(mean)x (mean)y` can be
+reported as a possible modification. A grouping name in `by(id)` remains
+a separate option argument. Neither constitutes a confirmed calculation.

@@ -211,6 +211,7 @@ class UnresolvedMention(BaseModel):
     option_name: str | None = None
     body_range: LineRange | None = None
     possible_effect: Literal["modified", "read_only"] | None = None
+    reference_role: Literal["checked_list", "merge_key"] | None = None
     condition_inputs: list[str] = Field(default_factory=list)
 
 

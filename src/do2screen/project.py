@@ -809,6 +809,7 @@ def _build_lineage(
                 kind=position.kind,
                 option_name=position.option_name,
                 possible_effect=position.possible_effect,
+                reference_role=position.reference_role,
                 condition_inputs=list(position.conditions),
                 body_range=event.loop_body if position.kind == "loop" else None,
             )

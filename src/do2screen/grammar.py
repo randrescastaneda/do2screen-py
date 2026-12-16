@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 
 # -- tokenization -----------------------------------------------------------
 
@@ -295,6 +296,7 @@ class Mention:
     option_name: str | None = None
     possible_effect: str | None = None
     conditions: tuple[str, ...] = ()
+    reference_role: Literal["checked_list", "merge_key"] | None = None
 
 
 def literal_list(code: str) -> list[str]:
@@ -348,6 +350,29 @@ def literal_mentions(code: str) -> tuple[Mention, ...]:
         if following != "(" and not is_macro(word):
             found.extend(Mention(name, kind, option) for name in normalize_vars(word))
     return tuple(dict.fromkeys(found))
+
+
+def statistic_list_mentions(code: str) -> tuple[Mention, ...]:
+    """Keep names between successive statistic specifiers as possible changes.
+
+    In '(mean)x (sum)y', x is a column, not a call to x(sum). Never
+    expand a wildcard into a guessed list of output columns.
+    """
+    body, _, options = code.partition(",")
+    if not re.fullmatch(r"\s*by\s*\([\w\s]+\)\s*", options):
+        return ()
+    groups = re.split(r"\([A-Za-z_]\w*\)", body)
+    if len(groups) < 3 or groups[0].strip():
+        return ()
+    names = []
+    for group in groups[1:]:
+        columns = keep_columns(group)
+        if not columns:
+            return ()
+        for name in columns:
+            if _plain_name(name) and name not in names:
+                names.append(name)
+    return tuple(Mention(name, "varlist", possible_effect="modified") for name in names)
 
 
 def keep_columns(code: str) -> tuple[str, ...]:
@@ -795,6 +820,20 @@ def merge_options(code: str, keys: list[str]) -> DatasetFile | None:
     if comma == len(tokens):
         return None
     return _merge_file(None, code[tokens[comma].end:].strip(), keys)
+
+
+def unresolved_merge_keys(raw: str, token: str) -> tuple[str, ...]:
+    """Recognize literal keys before one dynamic filename, without resolving the file."""
+    before = rf"\s*{re.escape(token)}\s+((?:[A-Za-z_]\w*\s+)+)using\s+"
+    match = re.fullmatch(before + r"""("[^"]+"|`[A-Za-z_]\w*')\s*""", raw)
+    if not match or not is_macro(match[2]):
+        return ()
+    keys = literal_list(match[1])
+    if len(set(keys)) != len(keys) or any(
+        not _plain_name(name) or name == "using" for name in keys
+    ):
+        return ()
+    return tuple(keys)
 
 
 def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:

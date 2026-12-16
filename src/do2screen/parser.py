@@ -9,6 +9,7 @@ obtain one immutable physical-source record and replays its events separately.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -237,7 +238,7 @@ class Parser:
             )
 
         include_targets: list[tuple[Statement, str, ParsedEvent]] = []
-        for statement in statements:
+        for index, statement in enumerate(statements):
             if _statement_overlaps(statement, covered):
                 continue
             if statement.band == "directive":
@@ -256,6 +257,14 @@ class Parser:
                 )
                 continue
             self._classify_statement(parsed, statement, include_targets)
+            event = parsed.events[-1]
+            if (event.mentions and event.unresolved and not statement.brace_stack
+                    and event.unresolved.reason == "no_variable_attribution"
+                    and all(m.possible_effect == "read_only" for m in event.mentions)
+                    and self._checked_list(statements, index)):
+                event.mentions = tuple(
+                    replace(m, reference_role="checked_list") for m in event.mentions
+                )
 
         parsed.include_calls = [
             (statement, target) for statement, target, _ in include_targets
@@ -273,7 +282,59 @@ class Parser:
         _normalize_terminal_records(parsed)
         return parsed
 
-    def _mentions(self, code: str) -> tuple[grammar.Mention, ...]:
+    def _checked_list(self, statements: list[Statement], index: int) -> bool:
+        """Recognize direct uses of a literal column list within this source only.
+
+        A count must immediately follow the declaration. Require an indexed
+        existence check and a plain selection. Any other use, including a
+        reference inside a string or another loop, defeats this evidence.
+        """
+        declaration = statements[index]
+        if index + 1 == len(statements) or '"' in declaration.uncommented:
+            return False
+        first, args = grammar.split_command(declaration.code)
+        names = grammar.literal_list(args)
+        if not first or len(names) < 2 or self.registry.command_role(first) != "local_macro":
+            return False
+        name = names[0]
+        ref = f"`{name}'"
+        count, tail = grammar.split_command(statements[index + 1].code)
+        if not re.fullmatch(rf"[A-Za-z_]\w*\s*:\s*word\s+count\s+{ref}", tail):
+            return False
+        if (not count or not self.registry.canonical_command(count)
+                or tail.partition(":")[0].strip() == name
+                or '"' in statements[index + 1].uncommented):
+            return False
+        if self.registry.command_role(count) != "local_macro":
+            return False
+        checked = selected = False
+        word = re.compile(rf"\b{re.escape(name)}\b")
+        for use in statements[index + 2:]:
+            text = use.uncommented
+            token, args, groups, captured = self._split_command(use.code)
+            command = self.registry.canonical_command(token) if token else None
+            if command and self._call_is_include(command):
+                return False
+            if "``" in text or "`=" in text:
+                return False
+            if ref not in text and not word.search(use.code):
+                continue
+            if not command or groups or '"' in text or text.count(ref) != 1:
+                return False
+            if self.registry.is_confirmation(command) and re.fullmatch(
+                rf"var(?:iable)?\s+`:word\s+`[A-Za-z_]\w*'\s+of\s+{ref}'\s*,\s*exact", args
+            ):
+                checked = True
+                continue
+            role = self.registry.command_role(command)
+            if (not captured and not use.brace_stack and args == ref
+                    and role in ("keep_listed", "order_columns")):
+                selected |= role == "keep_listed"
+                continue
+            return False
+        return checked and selected
+
+    def _mentions(self, code: str, raw: str = "") -> tuple[grammar.Mention, ...]:
         """Exclude command syntax and local declarations from variable positions."""
         if not self.registry.available:
             return grammar.literal_mentions(code)
@@ -297,7 +358,20 @@ class Parser:
                     # The first name is a loop counter, not a column.
                     return grammar.literal_mentions(args) if words[1] == "in" else ()
             grouped = tuple(grammar.Mention(name, "varlist") for name in groups)
-            return grouped + grammar.literal_mentions(f"{token} {args}")
+            mentions = grammar.literal_mentions(f"{token} {args}")
+            if canonical and self.registry.command_role(canonical) == "merge" and raw:
+                keys = grammar.unresolved_merge_keys(raw, token)
+                mentions = tuple(
+                    replace(m, reference_role="merge_key") if m.variable in keys else m
+                    for m in mentions
+                )
+            if canonical and args.startswith("(") and self.registry.variable_effect(
+                canonical
+            ) == "restructures":
+                targets = grammar.statistic_list_mentions(args)
+                if targets:
+                    mentions = targets + tuple(m for m in mentions if m.kind != "varlist")
+            return grouped + mentions
         except RegistryIncompatibilityError:
             return grammar.literal_mentions(code)
 
@@ -936,6 +1010,10 @@ class Parser:
             context=context,
             statement=_statement_text(line_range),
         )
+        mentions = ()
+        if (mentions_variables and not dataset_action
+                and reason != "unresolved_include" and "include" not in context):
+            mentions = self._mentions(statement.code, statement.uncommented)
         parsed.unresolved.append(block)
         parsed.unresolved_lines.update(
             range(statement.start_line, statement.end_line + 1)
@@ -955,12 +1033,7 @@ class Parser:
                 label_definition=(
                     _label_definition(statement, line_range) if label_name else None
                 ),
-                mentions=(
-                    ()
-                    if not mentions_variables or dataset_action
-                    or reason == "unresolved_include" or "include" in context
-                    else self._mentions(statement.code)
-                ),
+                mentions=mentions,
                 statement_text=_statement_text(line_range),
             )
         )
