@@ -503,6 +503,35 @@ STATISTIC_ROLES = {"read_grouped_statistic", "read_threshold_statistic"}
 OUTPUT_ROLES = {"imputation_output", "quantile_output"}
 
 
+def collection_replaces_data(code: str) -> bool:
+    """Recognize an explicit fresh collection load without inferring its path."""
+    tokens = tokenize(code)
+    if not tokens or tokens[0].text != ",":
+        return False
+    flags = set()
+    arguments = set()
+    depth = 0
+    for i, token in enumerate(tokens[1:], 1):
+        word = token.text
+        if word == "(":
+            depth += 1
+        elif word == ")":
+            if not depth:
+                return False
+            depth -= 1
+        elif not depth:
+            if i + 1 < len(tokens) and tokens[i + 1].text == "(":
+                arguments.add(word)
+            else:
+                flags.add(word)
+    # Information, repository, append and merge operations are distinct.
+    # Only the explicit clear form establishes a new external dataset here.
+    return (not depth and flags == {"clear"}
+            and bool(arguments & {"country", "coun", "count", "countr"})
+            and bool(arguments & {"year", "years"})
+            and not any("repository".startswith(a) for a in arguments if len(a) >= 4))
+
+
 def _plain_name(word: str) -> bool:
     return bool(_IDENT_RE.fullmatch(word) and len(word) <= 32
                 and word not in _SYSTEM_NAMES and word not in ("if", "in"))

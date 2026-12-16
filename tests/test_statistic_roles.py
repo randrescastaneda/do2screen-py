@@ -73,7 +73,43 @@ def test_ambiguous_forms_are_not_partial_matches(role, text):
 
 def test_collection_with_dynamic_settings_cannot_confirm_input(tmp_path):
     path = tmp_path / "load.do"
-    path.write_text("datalib, country(`place') year(`period') clear")
-    result = trace_files([path], "x")
-    assert result.unresolved_blocks[0].reason in ("unknown_command", "macro_or_loop")
-    assert not result.attributed_ranges
+    path.write_text("gen x = old\ndatalib, country(`place') year(`period') clear\ngen y = x")
+    result = trace_files([path], "y")
+    if result.unresolved_blocks[0].reason == "unknown_command":
+        return
+    assert result.unresolved_blocks[0].reason == "unsupported_effect"
+    assert result.ancestors == ["x"]
+    step, = result.provenance_chunk.statements
+    value, = step.inputs
+    assert value.status == "external"
+    assert value.dataset_boundary.start_line == 2
+
+
+@pytest.mark.parametrize("suffix", [
+    "info", "retlist", "clear retlist", "append", "merge", "repo(saved) clear",
+    "type(clear)", "info clear", "clear type(unclosed",
+])
+def test_collection_queries_do_not_replace_data(suffix):
+    assert not grammar.collection_replaces_data(", country(AAA) year(2020) " + suffix)
+
+
+def test_captured_two_output_failure_keeps_the_fallback(tmp_path):
+    path = tmp_path / "fallback.do"
+    path.write_text("gen err = 1\ncap impute y x, g(fill) v(err)\ncap gen fill = 7\ngen z = fill")
+    result = trace_files([path], "z")
+    assert [b.range.start_line for b in result.unresolved_blocks] == [2]
+    assert [s.range.start_line for s in result.provenance_chunk.statements] == [3, 4]
+
+
+def test_two_selected_outputs_share_each_input_once(tmp_path, registry):
+    path = tmp_path / "both.do"
+    path.write_text("impute y x if x==1, g(fill) v(err)\ngen z = err + fill")
+    result = trace_files([path], "z")
+    if not registry.canonical_command("impute"):
+        assert result.unresolved_blocks
+        return
+    first, last = result.provenance_chunk.statements
+    assert [(i.variable, i.role) for i in first.inputs] == [
+        ("y", "formula"), ("x", "formula"), ("x", "condition"),
+    ]
+    assert all(i.status == "located" for i in last.inputs)

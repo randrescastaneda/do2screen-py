@@ -1271,22 +1271,25 @@ def _project_provenance_events(
     for event_id, execution in enumerate(project.execution_events):
         if event_id not in selected:
             continue
+        effects = tuple(
+            item
+            for item in execution.event.attributions
+            if item.variable in selected[event_id] and item.kind != "referenced"
+        )
+        inputs: list[StatementInput] = []
+        for item in effects:
+            for link in state.links.get((event_id, item.variable), []):
+                # Multiple outputs can share an input. Preserve different
+                # roles and definitions even when the variable name matches.
+                if len(effects) == 1 or link.input not in inputs:
+                    inputs.append(link.input)
         events.append(
             (
                 event_id,
                 ProvenanceEvent(
                     range=execution.event.range,
-                    attributions=tuple(
-                        item
-                        for item in execution.event.attributions
-                        if item.variable in selected[event_id] and item.kind != "referenced"
-                    ),
-                    inputs=tuple(
-                        link.input
-                        for item in execution.event.attributions
-                        if item.variable in selected[event_id] and item.kind != "referenced"
-                        for link in state.links.get((event_id, item.variable), [])
-                    ),
+                    attributions=effects,
+                    inputs=tuple(inputs),
                     statement_text=execution.event.statement_text,
                     conditional_creation=execution.event.conditional_creation,
                     renamed_from=execution.event.renamed_from,

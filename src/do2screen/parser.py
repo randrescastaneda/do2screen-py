@@ -554,6 +554,10 @@ class Parser:
                 shape = grammar.Shape("unsupported")
             else:
                 shape = grammar.statistic_shape(rest, role)
+                # The command validates both new names before creating either.
+                # A captured failure can leave both names unchanged.
+                if captured and len(shape.targets) > 1:
+                    shape = grammar.Shape("unsupported")
         elif role == "sort_rows" and '"' in statement.uncommented:
             shape = grammar.Shape("unsupported")
         elif role in grammar.READ_ROLES:
@@ -1042,6 +1046,8 @@ def _dataset_action(role: str | None, rest: str) -> str | None:
         return role
     if role == "drop_listed" and rest.strip() == "_all":
         return "replace"
+    if role == "collection_loader" and grammar.collection_replaces_data(rest):
+        return "open_data"
     if role == "replace_data":
         return "open_data"
     if role == "clear_data" and rest.strip() in ("", "all"):
