@@ -208,3 +208,65 @@ gen out = x
     link = _input(_trace(tmp_path, source))
     assert [b.start_line for b in link.candidate_boundaries] == [1, 2]
     assert not link.unresolved_mentions
+
+
+@pytest.mark.parametrize("join", [
+    "merge 1:1 id using other.dta, keepusing(_all)",
+    "merge 1:1 id using other.dta, keepusing(xlo)",
+    "append using other.dta, keep(xlo)",
+    "append using other.dta, keep(_all)",
+])
+def test_selection_may_bring_back_full_incoming_name(tmp_path, join):
+    code = f"""gen xlong=42
+save other.dta
+use base.dta, clear
+drop xlong
+{join}
+cap gen xlong=77"""
+    link = _input(_trace(tmp_path, code, "xlong"))
+    assert link.dataset_boundary.start_line == 5
+    assert [r.start_line for r in link.candidate_definitions] == [1]
+    assert link.status == "external"
+
+
+def test_selection_prefix_excludes_keys_and_respects_disabled_shortening(tmp_path, registry):
+    code = """use base.dta
+drop id_detail xlong
+set varabbrev off
+merge 1:1 id using other.dta, keepusing(xlo)
+cap gen id_detail=7
+cap gen xlong=77"""
+    assert not _trace(tmp_path, code, "id_detail").provenance_chunk.statements[-1].inputs
+    if registry.supports_session_settings():
+        assert not _trace(tmp_path, code, "xlong").provenance_chunk.statements[-1].inputs
+
+
+def test_matching_short_selection_can_leave_a_column_without_values(tmp_path):
+    code = """use base.dta
+drop xlong
+merge 1:1 id using other.dta, keepusing(xlo) keep(master)
+cap gen xlong=77"""
+    link = _input(_trace(tmp_path, code, "xlong"))
+    assert link.dataset_boundary is None
+    assert [r.start_line for r in link.column_only_boundaries] == [3]
+
+
+@pytest.mark.parametrize("side", ["master", "using"])
+def test_surviving_side_supplies_the_merge_key(tmp_path, side):
+    result = _trace(
+        tmp_path, f"use base.dta\nmerge 1:1 id using alt.dta, keep({side}) nogen\ngen out=id"
+    )
+    link = _input(result)
+    assert not link.column_only_boundaries
+    assert link.dataset_boundary.start_line == (1 if side == "master" else 2)
+
+
+def test_saved_exact_selection_wins_over_a_longer_name(tmp_path):
+    code = """gen xlo=1
+gen xlong=2
+save other.dta
+use base.dta, clear
+drop xlong
+append using other.dta, keep(xlo)
+cap gen xlong=77"""
+    assert not _trace(tmp_path, code, "xlong").provenance_chunk.statements[-1].inputs

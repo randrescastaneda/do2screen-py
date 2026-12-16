@@ -753,6 +753,15 @@ class Parser:
             )
             return
         targets, sources = dispositions
+        if captured and (renamed_from or (
+            len(targets) > 1 and all(kind == "dropped" for _, kind in targets)
+        )):
+            # A missing source or a name collision can cancel the entire operation.
+            self._record_unresolved(
+                parsed, statement, "unsupported_syntax",
+                {"command": canonical, "reason": "conditional_column_change"},
+            )
+            return
         input_roles: dict[str, list[str]] = {}
         for input_role, names in (
             ("formula", sources),

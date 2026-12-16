@@ -110,3 +110,41 @@ def test_setting_is_session_wide_and_includes_do_not_reset_it(tmp_path, registry
         assert last.definition.start_line == 2 and last.spelled_as == "long_n"
     else:
         assert last.definition is None
+
+
+def test_repeated_uncertain_changes_do_not_prove_an_exact_name(tmp_path):
+    code = """use sample.dta, clear
+gen long_name = 1
+replace long_n = 3
+replace long_n = 4
+gen out = long_name
+"""
+    result = _run(tmp_path, code, "long_name")
+    notes = result.provenance_chunk.target_unresolved_mentions
+    assert [n.range.start_line for n in notes] == [3, 4]
+    link, = _run(tmp_path, code).provenance_chunk.statements[-1].inputs
+    assert link.unresolved_mentions == notes
+    exact = _run(tmp_path, code + "gen long_n = 6\nreplace long_n = 7", "long_name")
+    assert exact.provenance_chunk.target_unresolved_mentions == notes
+
+
+def test_rename_removes_the_old_spelling_from_candidates(tmp_path, registry):
+    code = "clear\nset obs 1\ngen long_name=1\nrename long_name long_new\ngen out=long_n"
+    result = _run(tmp_path, code)
+    link, = result.provenance_chunk.statements[-1].inputs
+    if registry.supports_session_settings():
+        assert link.variable == "long_new" and link.definition.start_line == 4
+    else:
+        assert link.abbreviation_candidates == ["long_new"]
+
+
+@pytest.mark.parametrize("operation", [
+    "capture drop long_n missing_var",
+    "capture rename long_n long_name",
+])
+def test_failed_change_to_names_cannot_prove_a_shortening(tmp_path, operation):
+    code = f"clear\nset obs 1\ngen long_name=1\ngen long_n=2\n{operation}\ngen out=long_n"
+    result = _run(tmp_path, code)
+    assert any(b.range.start_line == 5 for b in result.unresolved_blocks)
+    link, = result.provenance_chunk.statements[-1].inputs
+    assert link.variable == "long_n" and link.definition.start_line == 4

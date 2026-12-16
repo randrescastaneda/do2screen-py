@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Repeated changes through short names remain visible. Renamed columns lose their old spelling. Captured renames and multi-column drops stay uncertain when the operation can fail.
+- File combinations now account for shortened column selections and `_all`. The columns used to match rows retain their values when only one side survives.
+
 - Calculation reports retain abbreviated variable spellings and flag competing names. A unique name can be linked when the column names are known and the registry identifies the abbreviation setting (#19).
 
 - A merge can keep an empty column even when it discards its rows. The optional `StatementInput.column_only_boundaries` records this possibility separately from value sources. Appends respect literal `keep()` column lists.

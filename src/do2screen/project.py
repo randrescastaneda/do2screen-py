@@ -135,6 +135,7 @@ class ValueBinding:
     context: DefinitionNode
     event_id: int
     label_event: int | None = None
+    uncertain_spelling: bool = False
 
 
 @dataclass
@@ -146,12 +147,16 @@ class ExternalColumns:
     allowed: frozenset[str] | None = None
     admits_new_rows: bool = True
     column_only: bool = False
+    prefixes: tuple[str, ...] = ()
     removed: set[str] = field(default_factory=set)
     retained: list[tuple[str, ...]] = field(default_factory=list)
 
     def permits(self, name: str) -> bool:
-        if name in self.removed or (self.allowed is not None and name not in self.allowed):
+        if name in self.removed:
             return False
+        if self.allowed is not None and name not in self.allowed:
+            if not name.startswith(self.prefixes):
+                return False
         return all(
             any(fnmatchcase(name, pattern) for pattern in columns)
             for columns in self.retained
@@ -779,9 +784,12 @@ def _build_lineage(
                 if file_ref is not None and not file_ref.includes_master_values:
                     # keep(using) discards master rows, but master-only
                     # variables remain present with missing values.
-                    known = frozenset((*dataset.active, *dataset.candidates))
+                    known = frozenset((*dataset.active, *dataset.candidates)) - file_ref.merge_keys
                     retained = [
-                        replace(item, boundary=event.range, event_id=event_id, column_only=True)
+                        replace(
+                            item, boundary=event.range, event_id=event_id, column_only=True,
+                            removed=item.removed.union(file_ref.merge_keys),
+                        )
                         for item in dataset.external if not item.column_only
                     ]
                     retained.extend(item for item in dataset.external if item.column_only)
@@ -790,24 +798,32 @@ def _build_lineage(
                             event.range, event_id, known, column_only=True
                         ))
                     dataset = DataState(boundary=event.range, external=retained)
-                if file_ref:
-                    dataset.external.append(ExternalColumns(
-                        event.range, event_id, file_ref.keepusing, file_ref.includes_using_only,
-                        column_only=not (file_ref.includes_matches or file_ref.includes_using_only),
-                    ))
                 incoming_file = files.get(path)
                 origins = incoming_file.candidates if incoming_file else {}
-                for name, incoming in origins.items():
-                    if file_ref.keepusing is not None and name not in file_ref.keepusing:
-                        continue
-                    if not file_ref.includes_using_only and (
-                        not file_ref.includes_matches or dataset.origins(name)
-                    ):
-                        # On matched rows the master supplies any overlapping variable.
-                        continue
-                    candidates = (*dataset.origins(name), *incoming)
-                    dataset.candidates[name] = tuple(dict.fromkeys(candidates))
-                    dataset.active.pop(name, None)
+                if file_ref:
+                    prefixes = ()
+                    if file_ref.keepusing and abbreviation_modes.get(scope) != "off":
+                        # Only selection tokens can abbreviate incoming names.
+                        choices = file_ref.keepusing - file_ref.merge_keys - origins.keys()
+                        prefixes = tuple(sorted(choices))
+                    empty = not (file_ref.includes_matches or file_ref.includes_using_only)
+                    selection = ExternalColumns(
+                        event.range, event_id, file_ref.keepusing, file_ref.includes_using_only,
+                        column_only=empty, prefixes=prefixes,
+                        removed=set(file_ref.merge_keys) if empty else set(),
+                    )
+                    dataset.external.append(selection)
+                    for name, incoming in origins.items():
+                        if not selection.permits(name):
+                            continue
+                        if not file_ref.includes_using_only and (
+                            not file_ref.includes_matches or dataset.origins(name)
+                        ):
+                            # On matched rows the master supplies any overlapping variable.
+                            continue
+                        candidates = (*dataset.origins(name), *incoming)
+                        dataset.candidates[name] = tuple(dict.fromkeys(candidates))
+                        dataset.active.pop(name, None)
             elif action == "preserve":
                 saved.append(dataset.snapshot())
             elif action == "discard":
@@ -885,6 +901,7 @@ def _build_lineage(
             dataset.previously_read.update(
                 item.variable for item in event.attributions if item.kind == "referenced"
             )
+            dataset.previously_read.difference_update(event.renamed_from.values())
             for item in event.attributions:
                 if item.kind == "dropped":
                     dataset.previously_read.discard(item.variable)
@@ -963,7 +980,8 @@ def _resolve_names(
     for name in dict.fromkeys(
         a.variable for a in event.attributions if a.kind in ("modified", "referenced")
     ):
-        if name in dataset.active or name in dataset.candidates:
+        binding = dataset.active.get(name)
+        if (binding and not binding.uncertain_spelling) or name in dataset.candidates:
             continue
         matches = sorted({
             v for names in (dataset.active, dataset.candidates, dataset.previously_read)
@@ -1181,9 +1199,12 @@ def _apply_event(
                     node.add_parent(link.input.variable, source.context.node_id if source else None)
         if kind in ("created", "modified"):
             dataset.mentions.pop(name, None)
-            dataset.active[name] = ValueBinding(node, event_id)
+            dataset.active[name] = ValueBinding(
+                node, event_id,
+                uncertain_spelling=kind == "modified" and name in event.name_candidates,
+            )
         elif kind == "labelled" and previous:
-            dataset.active[name] = ValueBinding(previous.context, previous.event_id, event_id)
+            dataset.active[name] = replace(previous, label_event=event_id)
         elif kind == "dropped":
             for item in dataset.external:
                 item.removed.add(name)

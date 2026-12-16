@@ -298,9 +298,13 @@ second file may still exist, with missing values in every retained row.
 It can prevent a later `capture generate` from creating a replacement.
 `column_only_boundaries` lists these possible sources of column names.
 They supply no observed values from the excluded rows. The same applies
-to columns unique to the first file with `keep(using)`. A literal
-`append using second.dta, keep(x y)` restricts the incoming columns to
-`x` and `y`. These checks do not resolve wildcards or dynamic column lists.
+to columns unique to the first file with `keep(using)`. The merge keys
+retain the surviving rows' values.
+
+In an append's `keep()` or a merge's `keepusing()`, `_all` allows all
+columns. A selection like `keep(score)` can admit `score_total` when
+short names are allowed and the incoming file has no known exact `score`.
+These checks do not resolve wildcards or dynamic column lists.
 
 `unresolved_mentions` identifies earlier unresolved code that explicitly names
 the input and may affect its value. An absence of such mentions does not rule
@@ -328,7 +332,11 @@ An opened file may already contain an exact `total_s`. In that case the
 input keeps its spelling, `abbreviation_candidates` lists possible longer
 names, and `candidate_definitions` can point to earlier calculations.
 A possible change through a short name appears among the longer name's
-unresolved mentions. The tracer never opens data to decide the question.
+unresolved mentions. Repeated changes through the same spelling remain
+possible until the name is established. A rename removes the earlier
+spelling from consideration. A captured rename or multi-column drop can
+fail as a whole, so the tracer reports that instruction as unresolved.
+The tracer never opens data to decide the question.
 With multiple known matches, check the `ambiguous_abbreviation` diagnostic.
 
 The dictionary's `session_setting` role lets the tracer follow literal

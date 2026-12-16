@@ -772,6 +772,7 @@ class DatasetFile:
     includes_master_values: bool = True
     kept_rows: tuple[str, ...] = ()
     legacy_keys: tuple[str, ...] = ()
+    merge_keys: frozenset[str] = frozenset()
 
 
 def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile | None:
@@ -792,7 +793,7 @@ def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile 
             return None
         seen.add(name)
         if name == "keepusing" and words and all(_IDENT_RE.fullmatch(w) for w in words):
-            columns = frozenset(keys + words)
+            columns = None if "_all" in words else frozenset(keys + words)
         elif name == "keep" and words:
             kept_rows = tuple(words)
             results = {keep_codes.get(w, w) for w in words}
@@ -806,7 +807,8 @@ def _merge_file(path: str | None, options: str, keys: list[str]) -> DatasetFile 
             return None
         options = options[option.end():].lstrip()
     return DatasetFile(
-        path, kept_rows=kept_rows, keepusing=columns, includes_using_only="2" in results,
+        path, kept_rows=kept_rows, keepusing=columns, merge_keys=frozenset(keys),
+        includes_using_only="2" in results,
         includes_matches="3" in results, includes_master_values=bool(results & {"1", "3"}),
     )
 
@@ -888,6 +890,8 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
         return _merge_file(filename, match["options"] or "", match["keys"].split())
     if role == "append_data" and match["columns"] is not None:
         columns = match["columns"].split()
+        if columns == ["_all"]:
+            return DatasetFile(filename)
         if not columns or not all(_plain_name(word) and word != "_all" for word in columns):
             return None
         return DatasetFile(filename, keepusing=frozenset(columns))
