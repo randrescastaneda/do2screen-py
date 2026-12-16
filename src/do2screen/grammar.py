@@ -820,14 +820,23 @@ def merge_options(code: str, keys: list[str]) -> DatasetFile | None:
     return _merge_file(None, code[tokens[comma].end:].strip(), keys)
 
 
+def _dynamic_input(raw: str, token: str, *, keyed: bool) -> re.Match[str] | None:
+    """Recognize a single macro path without expanding it or assuming any options."""
+    before = rf"\s*{re.escape(token)}\s+"
+    if keyed:
+        before += r"(?:(?:1|m):(?:1|m)\s+)?(?P<keys>(?:[A-Za-z_]\w*\s+)+)"
+    path = r"""using\s+(?P<path>"[^"]+"|`[A-Za-z_]\w*')\s*"""
+    match = re.fullmatch(before + path, raw)
+    macro = r"`[A-Za-z_]\w*'|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"
+    return match if match and re.search(macro, match["path"]) else None
+
+
 def unresolved_merge_keys(raw: str, token: str) -> tuple[str, ...]:
     """Recognize literal keys before one dynamic filename, without resolving the file."""
-    before = rf"\s*{re.escape(token)}\s+((?:[A-Za-z_]\w*\s+)+)using\s+"
-    match = re.fullmatch(before + r"""("[^"]+"|`[A-Za-z_]\w*')\s*""", raw)
-    macro = r"`[A-Za-z_]\w*'|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"
-    if not match or not re.search(macro, match[2]):
+    match = _dynamic_input(raw, token, keyed=True)
+    if not match:
         return ()
-    keys = literal_list(match[1])
+    keys = literal_list(match["keys"])
     if len(set(keys)) != len(keys) or any(
         not _plain_name(name) or name == "using" for name in keys
     ):
@@ -851,6 +860,10 @@ def dataset_file(raw: str, token: str, role: str) -> DatasetFile | None:
         return None
     pattern = rf"\s*{re.escape(token)}\s+{before}{path}{options}\s*(?://.*)?"
     match = re.fullmatch(pattern, raw)
+    if not match and role == "append_data" and _dynamic_input(raw, token, keyed=False):
+        return DatasetFile(None)
+    if not match and role == "merge" and unresolved_merge_keys(raw, token):
+        return DatasetFile(None)
     if not match and role == "merge":
         # Stata 10 accepts keys without a cardinality. Its options have
         # different meanings, so accept only a single file and no options.

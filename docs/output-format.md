@@ -275,6 +275,23 @@ rows, both files can still supply a possible definition. Macro paths, wildcard
 selections, and unmodeled options do not supply saved-file links. Unobserved
 code that could write a dataset clears the remembered saves in that execution order.
 `dataset_boundary` locates the change of dataset when it limits a link.
+Check `candidate_boundaries` as well. When several file operations could
+supply an external column, this list includes the original load and the
+additional operations. For a located definition it lists later operations
+that could contribute rows from other files. If different directory roots
+reach the same statement, it can list the different loads seen on those
+visits. Older records default to an empty list. An empty list cannot rule
+out sources in unsupported code.
+
+For example, after `use first.dta` and `append using second.dta`, a later
+`capture generate x = .` can depend on either file. A simple merge or append
+with a macro in the filename may introduce a column even after a drop.
+The tracer can point to that instruction without identifying the file.
+The Markdown report lists these possible sources and saved definitions.
+To distinguish the outcomes, check which columns were present immediately
+before the attempted creation. A column containing only missing values
+could already have been present.
+
 `unresolved_mentions` identifies earlier unresolved code that explicitly names
 the input and may affect its value. An absence of such mentions does not rule
 out code with dynamically constructed names.

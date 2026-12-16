@@ -142,7 +142,9 @@ class ExternalColumns:
     """An input file can supply unknown columns until a later selection rules them out."""
 
     boundary: LineRange
+    event_id: int
     allowed: frozenset[str] | None = None
+    admits_new_rows: bool = True
     removed: set[str] = field(default_factory=set)
     retained: list[tuple[str, ...]] = field(default_factory=list)
 
@@ -749,7 +751,9 @@ def _build_lineage(
                 if file_ref is not None and not file_ref.includes_master_values:
                     dataset = DataState(boundary=event.range)
                 if file_ref and (file_ref.includes_matches or file_ref.includes_using_only):
-                    dataset.external.append(ExternalColumns(event.range, file_ref.keepusing))
+                    dataset.external.append(ExternalColumns(
+                        event.range, event_id, file_ref.keepusing, file_ref.includes_using_only
+                    ))
                 incoming_file = files.get(path)
                 origins = incoming_file.candidates if incoming_file else {}
                 for name, incoming in origins.items():
@@ -776,7 +780,7 @@ def _build_lineage(
                 dataset = files[path].snapshot() if path in files else DataState()
                 dataset.boundary = event.range
                 if action == "open_data":
-                    dataset.external.append(ExternalColumns(event.range))
+                    dataset.external.append(ExternalColumns(event.range, event_id))
                 if target in dataset.labels:
                     dataset.target_label_event = event_id
                     state.target_labels[event_id] = dataset.labels[target]
@@ -784,6 +788,10 @@ def _build_lineage(
                 if dataset.target_label_event is not None:
                     state.target_labels[dataset.target_label_event] = dataset.labels[target]
             state.datasets[scope] = dataset
+        if any(m.reference_role == "merge_key" for m in event.mentions):
+            # A simple merge with a dynamic path can bring in columns. Keep
+            # the unresolved statement and never infer which file it opened.
+            dataset.external.append(ExternalColumns(event.range, event_id))
         if event.row_kind:
             dataset.row_ids.append(event_id)
         if event.range_columns and "_all" not in event.range_columns:
@@ -886,6 +894,14 @@ def _input_link(
     binding = dataset.active.get(name)
     definition = project.execution_events[binding.event_id] if binding else None
     boundary = dataset.external_source(name) or dataset.boundary
+    # A located definition can still share a column with later incoming rows.
+    # A matched-only merge leaves a known master column alone.
+    boundaries = [
+        item.boundary for item in dataset.external
+        if item.permits(name) and (
+            binding is None or (item.event_id > binding.event_id and item.admits_new_rows)
+        )
+    ]
     status = "external"
     if definition is not None:
         status = "located"
@@ -909,6 +925,7 @@ def _input_link(
             status=status,
             unresolved_mentions=dataset.mentions.get(name, []),
             dataset_boundary=boundary if definition is None else None,
+            candidate_boundaries=boundaries if binding or len(boundaries) > 1 else [],
         ),
         binding.event_id if binding else None,
         binding.label_event if binding else None,
@@ -1334,7 +1351,11 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
         first = alternatives[0]
         mentions = []
         origins = []
+        boundaries = []
         for alternative in alternatives:
+            for boundary in [alternative.dataset_boundary, *alternative.candidate_boundaries]:
+                if boundary is not None and boundary not in boundaries:
+                    boundaries.append(boundary)
             for mention in alternative.unresolved_mentions:
                 if mention not in mentions:
                     mentions.append(mention)
@@ -1346,6 +1367,7 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
             or item.definition != first.definition
             or item.candidate_definitions != first.candidate_definitions
             or item.dataset_boundary != first.dataset_boundary
+            or item.candidate_boundaries != first.candidate_boundaries
             for item in alternatives
         ):
             merged.append(
@@ -1354,6 +1376,7 @@ def _directory_evidence(visits: list[ProvenanceEvent]) -> ProvenanceEvent:
                     role=first.role,
                     status="unordered",
                     candidate_definitions=origins,
+                    candidate_boundaries=boundaries,
                     unresolved_mentions=mentions,
                 )
             )

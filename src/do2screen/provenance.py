@@ -176,16 +176,21 @@ def _input_description(evidence: StatementInput) -> str:
             source += f" (occurrence {evidence.definition_occurrence})"
     elif evidence.status == "unordered":
         source = "definition depends on unknown file order"
-        if evidence.candidate_definitions:
-            source += ". Possible definitions: " + ", ".join(
-                _location(item) for item in evidence.candidate_definitions
-            )
     elif evidence.status == "unbound":
         source = "no active definition at this step"
+    elif evidence.candidate_definitions:
+        source = "which earlier value reached this step is uncertain"
     else:
         source = "definition not found in the supplied files"
-    if evidence.dataset_boundary is not None:
+    if evidence.candidate_boundaries:
+        places = ", ".join(_location(item) for item in evidence.candidate_boundaries)
+        source += f". Files brought in at {places} could supply values for some rows"
+    elif evidence.dataset_boundary is not None:
         source += f" after the dataset changed at {_location(evidence.dataset_boundary)}"
+    if evidence.candidate_definitions:
+        source += ". Possible earlier definitions appear at " + ", ".join(
+            _location(item) for item in evidence.candidate_definitions
+        )
     warning = ""
     if evidence.unresolved_mentions:
         uncertain = [m for m in evidence.unresolved_mentions if m.possible_effect != "read_only"]
@@ -206,6 +211,12 @@ def _mention_location(mention: UnresolvedMention) -> str:
     if mention.kind:
         detail = _inline(mention.option_name) + " option" if mention.option_name else mention.kind
         location += f" ({detail})"
+    if mention.reference_role == "merge_key":
+        location += " (used to match rows across files, source uncertain)"
+    elif mention.reference_role == "checked_list":
+        location += " (name checked in a list, read only)"
+    elif mention.possible_effect == "modified" and not mention.body_range:
+        location += " (value may change)"
     if mention.body_range:
         action = "read only" if mention.possible_effect == "read_only" else "possible modification"
         location += f" — {action} at {_location(mention.body_range)}"
@@ -250,8 +261,16 @@ def render_markdown(result: TraceResult) -> str:
         lines.extend([f"### {effects}", "", f"Source {_location(statement.range)}"])
         if statement.occurrence_sequence is not None:
             lines[-1] += f" (occurrence {statement.occurrence_sequence})"
-        if any(effect.conditional for effect in statement.effects):
-            lines.extend(["", "Creation is conditional. An existing value may have been kept."])
+        for effect in statement.effects:
+            if not effect.conditional:
+                continue
+            name = _inline(effect.variable)
+            lines.extend([
+                "",
+                f"Creation is conditional. If {name} already exists, it keeps its values. "
+                f"If it is absent and the instruction succeeds, the expression creates {name}. "
+                "The source text alone does not show whether the instruction succeeded.",
+            ])
         code = _statement_code(statement)
         if code:
             fence = _fence_for([code])

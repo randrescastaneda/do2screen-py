@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Input reports show possible saved definitions and explain both outcomes of conditional creation.
+- The optional `StatementInput.candidate_boundaries` lists file operations that could contribute values to the same column. Simple merges and appends with dynamic paths can bring back a dropped column without claiming an exact file match.
+
 - Conditional creation preserves possible earlier values and their source files (#12).
 - Unresolved mentions identify name positions and simple loops over literal local lists. Column selections retain known names matching wildcards (#14, #13).
 - Variable reports list row filters separately from calculation inputs (#15).
