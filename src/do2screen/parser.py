@@ -753,7 +753,7 @@ class Parser:
             )
             return
         targets, sources = dispositions
-        if captured and (renamed_from or (
+        if captured and (len(renamed_from) > 1 or (
             len(targets) > 1 and all(kind == "dropped" for _, kind in targets)
         )):
             # A missing source or a name collision can cancel the entire operation.
@@ -801,7 +801,7 @@ class Parser:
             keep_columns=columns,
             row_kind=row_kind,
             dataset_action="merge_data" if role == "merge" and file_ref else None,
-            conditional_creation=captured and effect == "creates",
+            conditional_creation=captured and (effect == "creates" or bool(renamed_from)),
             renamed_from=renamed_from,
             reads_previous_value=shape.kind != "assignment" or shape.restricted,
             command=canonical,

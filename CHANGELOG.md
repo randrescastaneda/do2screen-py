@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Repeated changes through short names remain visible. Renamed columns lose their old spelling. Captured renames and multi-column drops stay uncertain when the operation can fail.
+- Repeated changes through short names remain visible. Renamed columns lose their old spelling. A captured rename retains its possible source and any previous value at the destination. Captured multi-column renames and drops remain unresolved.
 - File combinations now account for shortened column selections and `_all`. The columns used to match rows retain their values when only one side survives.
 
 - Calculation reports retain abbreviated variable spellings and flag competing names. A unique name can be linked when the column names are known and the registry identifies the abbreviation setting (#19).

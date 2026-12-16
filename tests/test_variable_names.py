@@ -145,6 +145,36 @@ def test_rename_removes_the_old_spelling_from_candidates(tmp_path, registry):
 def test_failed_change_to_names_cannot_prove_a_shortening(tmp_path, operation):
     code = f"clear\nset obs 1\ngen long_name=1\ngen long_n=2\n{operation}\ngen out=long_n"
     result = _run(tmp_path, code)
-    assert any(b.range.start_line == 5 for b in result.unresolved_blocks)
+    if "missing_var" in operation:
+        assert any(b.range.start_line == 5 for b in result.unresolved_blocks)
+    else:
+        attempted = _run(tmp_path, code, "long_name")
+        step = attempted.provenance_chunk.statements[-1]
+        assert step.effects[0].conditional and step.effects[0].renamed_from == "long_n"
+        assert step.inputs[0].definition.start_line == 3
+        assert "Rename is conditional" in render_markdown(attempted)
     link, = result.provenance_chunk.statements[-1].inputs
     assert link.variable == "long_n" and link.definition.start_line == 4
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_conditional_rename_keeps_both_possible_inputs(tmp_path, single):
+    code = "use sample.dta, clear\ncap rename original out"
+    result = _run(tmp_path, code, single=single)
+    step, = result.provenance_chunk.statements
+    effect, = step.effects
+    assert effect.conditional and effect.renamed_from == "original"
+    assert [(i.variable, i.role, i.status, i.dataset_boundary.start_line) for i in step.inputs] == [
+        ("original", "formula", "external", 1),
+        ("out", "previous_value", "external", 1),
+    ]
+    assert "Rename is conditional" in render_markdown(result)
+
+
+def test_conditional_rename_retains_the_earlier_calculation(tmp_path):
+    code = "use file.dta\ngen original = raw\ncap rename original out\ngen check = original"
+    last = _run(tmp_path, code).provenance_chunk.statements[-1]
+    assert last.inputs[0].definition.start_line == 2
+    assert last.inputs[1].variable == "out" and last.inputs[1].role == "previous_value"
+    prior, = _run(tmp_path, code, "check").provenance_chunk.statements[-1].inputs
+    assert prior.definition is None and [r.start_line for r in prior.candidate_definitions] == [2]

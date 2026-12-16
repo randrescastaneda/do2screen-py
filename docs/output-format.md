@@ -334,8 +334,8 @@ names, and `candidate_definitions` can point to earlier calculations.
 A possible change through a short name appears among the longer name's
 unresolved mentions. Repeated changes through the same spelling remain
 possible until the name is established. A rename removes the earlier
-spelling from consideration. A captured rename or multi-column drop can
-fail as a whole, so the tracer reports that instruction as unresolved.
+spelling from consideration. Captured multi-column renames and drops can fail as a whole, so the
+tracer reports those instructions as unresolved.
 The tracer never opens data to decide the question.
 With multiple known matches, check the `ambiguous_abbreviation` diagnostic.
 
@@ -354,6 +354,11 @@ column could have come from the file. A known earlier definition or a saved
 candidate is retained when available. When the name already has an active
 definition, later uses still point to it. The conditional attempt remains
 visible when tracing the name itself. No data are opened to test existence.
+
+A single `capture rename old new` is also conditional. Its effect retains
+`renamed_from`. An existing `new` prevents the move. If the incoming columns
+are unknown, check both the source `old` and the possible previous value of
+`new`. The original column may still exist after a failed rename.
 
 Each unresolved mention can carry a `kind`. A name may occur in the variable
 list (`varlist`), a `condition`, a `weight`, or an `option`. In `order(id y)`,

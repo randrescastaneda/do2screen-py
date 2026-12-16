@@ -901,7 +901,8 @@ def _build_lineage(
             dataset.previously_read.update(
                 item.variable for item in event.attributions if item.kind == "referenced"
             )
-            dataset.previously_read.difference_update(event.renamed_from.values())
+            if not event.conditional_creation:
+                dataset.previously_read.difference_update(event.renamed_from.values())
             for item in event.attributions:
                 if item.kind == "dropped":
                     dataset.previously_read.discard(item.variable)
@@ -1123,7 +1124,14 @@ def _apply_event(
         new: dataset.labels[old].model_copy(update={"variable": new})
         for new, old in event.renamed_from.items() if old in dataset.labels
     }
-    for old in event.renamed_from.values():
+    for new, old in event.renamed_from.items():
+        if event.conditional_creation:
+            # A captured rename may leave both names as they were. Keep the
+            # old definition available, but do not assert it survived a move.
+            if new not in dataset.active and old in dataset.active:
+                dataset.candidates[old] = dataset.origins(old)
+                del dataset.active[old]
+            continue
         for item in dataset.external:
             item.removed.add(old)
         dataset.active.pop(old, None)
@@ -1143,7 +1151,7 @@ def _apply_event(
                     definitions=dataset.definitions.get(event.label_name, []),
                     occurrence_sequence=occurrence.sequence if project.ordered else None,
                 )
-        elif name in renamed_labels:
+        elif name in renamed_labels and not event.conditional_creation:
             dataset.labels[name] = renamed_labels[name]
         elif kind == "dropped" or (kind == "created" and not event.conditional_creation):
             dataset.labels.pop(name, None)

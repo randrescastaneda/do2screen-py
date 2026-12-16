@@ -285,6 +285,14 @@ def render_markdown(result: TraceResult) -> str:
             if not effect.conditional:
                 continue
             name = _inline(effect.variable)
+            if effect.renamed_from:
+                source = _inline(effect.renamed_from)
+                lines.extend([
+                    "",
+                    f"Rename is conditional. If {name} already exists, it keeps its values. "
+                    f"Otherwise a successful rename moves {source} to {name}.",
+                ])
+                continue
             lines.extend([
                 "",
                 f"Creation is conditional. If {name} already exists, it keeps its values. "
